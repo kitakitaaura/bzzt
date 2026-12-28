@@ -84,11 +84,13 @@ func silencingOutput(_ body: () -> Void) {
 
 func nowMS() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
 
+/// Sleeps until just before the deadline, then spins: a late chunk would leave a gap you can feel in a buzz.
 func wait(until deadline: Double) {
+    let margin = 5.0
     while stopRequested == 0 {
         let left = deadline - nowMS()
         if left <= 0 { return }
-        usleep(UInt32(min(left, 20) * 1000))
+        if left > margin { usleep(UInt32(min(left - margin, 20) * 1000)) }
     }
 }
 
