@@ -9,8 +9,16 @@ playing. you feel it when your finger is on the trackpad.
 
 ## try it
 
-you need a macbook with a force touch trackpad, macos 14.2 or later, and apple's command line tools
-(`xcode-select --install`). then, in this folder:
+you need a macbook with a force touch trackpad and macos 14.2 or later. with [homebrew](https://brew.sh):
+
+```sh
+brew install kitakitaaura/tap/bzzt
+bzzt listen
+```
+
+it builds on your mac, which takes under a minute.
+
+or build it yourself. you need apple's command line tools (`xcode-select --install`). then, in this folder:
 
 ```sh
 make
@@ -39,18 +47,28 @@ following the volume. the trackpad vibrates as you drag the slider.
 you can also use the terminal:
 
 ```text
-./bzzt pause              stop for now
-./bzzt pause 30           stop for 30 minutes
-./bzzt resume             start again
-./bzzt strength 0.3       softer or stronger, from 0 to 1
-./bzzt strength default   back to 0.44
-./bzzt status             show if it's running, and how strong
+bzzt pause              stop for now
+bzzt pause 30           stop for 30 minutes
+bzzt resume             start again
+bzzt strength 0.3       softer or stronger, from 0 to 1
+bzzt strength default   back to 0.44
+bzzt status             show if it's running, and how strong
 ```
 
-to type `bzzt` from any folder, run `make install`. it puts a copy in `~/.local/bin`, so run it again after you rebuild.
-if the terminal can't find `bzzt`, that folder isn't in your path.
+if you built it yourself, type `./bzzt` in this folder. to type `bzzt` from any folder, run `make install`. it puts a
+copy in `~/.local/bin`, so run it again after you rebuild. if the terminal can't find `bzzt`, that folder isn't in your
+path.
 
 ## start at login
+
+with homebrew:
+
+```sh
+brew services start bzzt    # start now, and every time you log in
+brew services stop bzzt     # stop, and stay off
+```
+
+if you built it yourself:
 
 ```sh
 make autostart    # start now, and every time you log in
@@ -64,27 +82,27 @@ it runs from this folder. if you move the folder or rebuild, run `make autostart
 bzzt can also play patterns, like a phone does:
 
 ```text
-./bzzt                    incoming call
-./bzzt notify             two short buzzes
-./bzzt heartbeat          pairs of beats
-./bzzt demo               all of them, one by one
-./bzzt max                the strongest buzz, for 3 seconds
+bzzt                    incoming call
+bzzt notify             two short buzzes
+bzzt heartbeat          pairs of beats
+bzzt demo               all of them, one by one
+bzzt max                the strongest buzz, for 3 seconds
 ```
 
 to feel when a build is done:
 
 ```sh
-make && ./bzzt success
+make && bzzt success
 ```
 
 it waits for your finger first. add `--now` to skip the wait.
 
-`./bzzt --help` shows the rest.
+`bzzt --help` shows the rest.
 
 ## if macos keeps asking about sound
 
-macos may ask again each time you rebuild, because each build has a new signature. you can fix that with your own
-certificate. it's free, and you don't need an apple account.
+macos may ask again after each update or rebuild, because each build has a new signature. if you build it yourself, you
+can fix that with your own certificate. it's free, and you don't need an apple account.
 
 1. open keychain access. in the menu bar, pick keychain access > certificate assistant > create a certificate.
 2. name it `bzzt`, all lowercase. pick "self signed root" and "code signing".

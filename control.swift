@@ -53,7 +53,7 @@ enum ListenerLock {
         while flock(file, LOCK_EX | LOCK_NB) != 0 {
             if getenv("BZZT_AT_LOGIN") == nil {
                 print("bzzt listen is already running. Steer it with bzzt pause, resume, strength and status.")
-                print("If it starts at login, `make autostop` turns that off.")
+                print("If it starts at login, `brew services stop bzzt` or `make autostop` turns that off, whichever you set up.")
                 exit(0)
             }
             if stopRequested != 0 { exit(0) }
