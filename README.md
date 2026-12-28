@@ -22,7 +22,7 @@ Rest a finger on the trackpad and it starts. `make install` copies it to `~/.loc
 ./bzzt success            any pattern by name; --help lists them
 ./bzzt demo               every pattern in turn
 ./bzzt tune               the same buzz at several settings
-./bzzt --hz 80            ring at the frequency you liked
+./bzzt --hz 150           ring at the frequency you liked
 ./bzzt --loud             stronger, and much easier to hear
 make && ./bzzt notify     feel it when a build finishes (add --now to skip the wait for a finger)
 ```
@@ -34,10 +34,12 @@ glass fixed in a laptop, not a whole phone in your hand.
 
 `MultitouchSupport` is the private framework macOS uses for the trackpad.
 
-- Buzzes are sine tones, sent up to about 40 ms at a time in whole cycles.
-- By default they are low (65 Hz), at half strength, and fade in and out. Ears are much less sensitive to low
+- Buzzes are sine tones. The driver stores a tone's length and wavelength in one byte each, in 1/24 ms steps, so
+  one call lasts at most 10.6 ms and the lowest tone is about 94 Hz. Anything longer is cut without an error.
+  bzzt sends whole cycles back to back so the motor never pauses.
+- By default they are low (120 Hz), at half strength, and fade in and out. Ears are much less sensitive to low
   tones, and abrupt edges are heard as clicks. Taps are one or two cycles of a low tone.
-- `--loud` plays buzzes at 170 Hz and full strength, and uses the click waveforms built into macOS for most taps.
+- `--loud` plays buzzes at 170 Hz and 0.75 strength, the most this motor sustains without stalling, and uses the click waveforms built into macOS for most taps.
 
 The patterns are approximations made by hand, not Apple's own iPhone haptics. They sit in one table at the top
 of `bzzt.swift`, below the quiet and loud settings, so they are easy to change.

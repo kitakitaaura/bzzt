@@ -19,13 +19,13 @@ struct Style {
     /// Plays soft pulses in place of Apple's click waveforms, which are meant to be heard.
     var softTaps: Bool
 
-    static let quiet = Style(hz: 65, strength: 0.5, fade: 60, softTaps: true)
+    static let quiet = Style(hz: 120, strength: 0.5, fade: 60, softTaps: true)
     static let loud = Style(hz: 170, strength: 1, fade: 0, softTaps: false)
 }
 
 /// The soft pulse that stands in for each click preset: (Hz, cycles, strength).
 let softClicks: [Int32: (Double, Double, Double)] = [
-    1: (120, 1, 0.5), 3: (100, 1, 0.6), 4: (90, 1, 0.8), 6: (80, 1.5, 1),
+    1: (150, 1, 0.5), 3: (130, 1, 0.6), 4: (110, 1, 0.8), 6: (100, 2, 1),
 ]
 /// Sharper taps than this are lowered to it when taps are soft.
 let softTapMaxHz = 150.0
@@ -77,8 +77,8 @@ let patterns = [
 ]
 
 /// What `bzzt tune` plays: (Hz, strength).
-let tuneSteps: [(Double, Double)] = [(50, 0.5), (50, 1), (65, 0.5), (65, 1), (80, 0.25), (80, 0.5), (80, 1),
-                 (110, 0.25), (110, 0.5), (170, 0.15), (170, 0.3)]
+let tuneSteps: [(Double, Double)] = [(95, 0.25), (95, 0.5), (120, 0.25), (120, 0.5), (150, 0.15), (150, 0.3),
+                                     (180, 0.15), (180, 0.3), (220, 0.1), (220, 0.2)]
 
 // MARK: - Errors and interruption
 
@@ -87,7 +87,7 @@ func fail(_ message: String, code: Int32 = 1) -> Never {
     exit(code)
 }
 
-/// Set by Ctrl-C. Buzzes are sent in chunks of about 40 ms, so the motor stops within one chunk.
+/// Set by Ctrl-C. Buzzes are sent about 10 ms at a time, so the motor stops within one chunk.
 nonisolated(unsafe) var stopRequested: sig_atomic_t = 0
 
 /// Runs `body` with stdout and stderr sent to /dev/null.
@@ -107,6 +107,23 @@ func silencingOutput(_ body: () -> Void) {
 // MARK: - Clock
 
 func nowMS() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
+
+/// Asks for real-time scheduling, as audio programs do, so a busy Mac doesn't interrupt a buzz. If macOS says
+/// no, bzzt still works.
+func requestRealTime() {
+    var timebase = mach_timebase_info_data_t()
+    mach_timebase_info(&timebase)
+    func ticks(_ ms: Double) -> UInt32 { UInt32(ms * 1e6 * Double(timebase.denom) / Double(timebase.numer)) }
+    var policy = thread_time_constraint_policy_data_t(
+        period: ticks(10), computation: ticks(5), constraint: ticks(10), preemptible: 1)
+    let size = MemoryLayout.size(ofValue: policy) / MemoryLayout<integer_t>.size
+    _ = withUnsafeMutablePointer(to: &policy) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: size) {
+            thread_policy_set(pthread_mach_thread_np(pthread_self()), thread_policy_flavor_t(THREAD_TIME_CONSTRAINT_POLICY),
+                              $0, mach_msg_type_number_t(size))
+        }
+    }
+}
 
 /// Sleeps until just before the deadline, then spins: a late chunk would leave a gap you can feel in a buzz.
 func wait(until deadline: Double) {
@@ -185,14 +202,24 @@ final class Motor {
         check(playPreset(actuator, preset, 0, 0, 0))
     }
 
-    /// Plays one sine tone. `strength` stays within 0...1, the motor's normal range.
-    func tone(hz: Double, ms: Double, strength: Double) {
+    /// The driver sends a tone's length and wavelength as one byte each, in 1/24 ms steps, and silently cuts
+    /// anything longer. So one call lasts at most 10.6 ms, and the lowest tone is about 94 Hz.
+    static let stepsPerMS = 24.0
+    static let maxSteps = 255.0
+
+    /// Plays whole cycles of a sine tone, each `wavelength` steps long. `strength` stays within 0...1, the
+    /// motor's normal range.
+    func tone(wavelength: Double, cycles: Double, strength: Double) {
+        precondition(wavelength * cycles <= Self.maxSteps, "longer than the motor can play in one call")
+        // The driver rounds down, so aim for the middle of the step.
+        let ms = (wavelength * cycles + 0.5) / Self.stepsPerMS
+        let kHz = Self.stepsPerMS / (wavelength + 0.5)
         let definition: [String: Any] = [
             "BaseWaveform": ["Type": "Gaussian", "Amplitude": 0.0, "DurationMS": ms],
-            "Tones": [["Type": "Sine", "Amplitude": 1.0, "DurationMS": ms, "DelayMS": 0.0, "FrequencykHz": hz / 1000]],
+            "Tones": [["Type": "Sine", "Amplitude": 1.0, "DurationMS": ms, "DelayMS": 0.0, "FrequencykHz": kHz]],
         ]
         guard let actuation = createActuation(definition as CFDictionary, 0) else {
-            fail("the trackpad rejected a \(hz) Hz vibration.")
+            fail("the trackpad rejected a \(kHz * 1000) Hz vibration.")
         }
         let status = playActuation(actuation, actuator, 0, Float(min(1, max(0, strength))), 0)
         Unmanaged<AnyObject>.fromOpaque(actuation).release()
@@ -240,34 +267,38 @@ final class Motor {
 // MARK: - Playing
 
 struct Player {
+    /// Above this the motor stalls during a buzz, and the pauses feel like rattling. Short taps are fine.
+    static let maxSteadyStrength = 0.75
+
     let motor: Motor
     var style: Style
 
-    /// The motor gets about 40 ms at a time, or one cycle at a time during a fade. Chunks are always whole
-    /// cycles, so they join at zero.
-    func buzz(from start: Double, ms: Double, strength level: Double) {
-        let cycle = 1000 / style.hz
-        let total = max(1, (ms / cycle).rounded())
-        let fadeCycles = (min(style.fade, ms / 3) / cycle).rounded()
-        let steadyCycles = max(1, (40 / cycle).rounded())
-        var done = 0.0
-        while done < total {
-            let at = start + done * cycle
-            wait(until: at)
+    /// Keeps the motor moving by sending as many whole cycles as fit in one call, back to back. Whole cycles
+    /// start and end at zero, so the joins are smooth.
+    func vibrate(hz: Double, from start: Double, ms: Double, fade: Double, strength level: Double) {
+        let wavelength = (Motor.stepsPerMS * 1000 / hz).rounded()
+        let cycles = max(1, (Motor.maxSteps / wavelength).rounded(.down))
+        let chunk = wavelength * cycles / Motor.stepsPerMS
+        let count = max(1, Int((ms / chunk).rounded()))
+        let fadeChunks = min(fade, ms / 3) / chunk
+        for index in 0..<count {
+            wait(until: start + Double(index) * chunk)
             if stopRequested != 0 { return }
-            let edge = min(done, total - done - 1)
-            let fading = edge < fadeCycles
-            let cycles = fading ? 1 : min(steadyCycles, total - fadeCycles - done)
-            let envelope = fading ? (edge + 1) / (fadeCycles + 1) : 1
-            motor.tone(hz: style.hz, ms: cycles * cycle, strength: level * envelope * style.strength)
-            done += cycles
+            let edge = Double(min(index, count - 1 - index)) + 0.5
+            let envelope = min(1, edge / max(fadeChunks, 0.5))
+            motor.tone(wavelength: wavelength, cycles: cycles, strength: level * envelope)
         }
-        wait(until: start + total * cycle)
+        wait(until: start + Double(count) * chunk)
+    }
+
+    func buzz(from start: Double, ms: Double, strength level: Double) {
+        vibrate(hz: style.hz, from: start, ms: ms, fade: style.fade,
+                strength: min(level * style.strength, Self.maxSteadyStrength))
     }
 
     func tap(hz: Double, cycles: Double, strength level: Double) {
         let hz = style.softTaps ? min(hz, softTapMaxHz) : hz
-        motor.tone(hz: hz, ms: cycles * 1000 / hz, strength: level * style.strength)
+        vibrate(hz: hz, from: nowMS(), ms: cycles * 1000 / hz, fade: 0, strength: level * style.strength)
     }
 
     func click(_ preset: Int32) {
@@ -317,9 +348,10 @@ usage: bzzt [pattern] [options]
 
 options:
   --now            don't wait for a finger on the trackpad
-  --loud           stronger and noisier: full strength, no fades, Apple's click waveforms
-  --hz N           buzz frequency, 40 to 400 (default \(Int(Style.quiet.hz)), or \(Int(Style.loud.hz)) with --loud)
-  --strength N     strength, 0 to 1 (default \(Style.quiet.strength), or 1 with --loud; Apple's clicks ignore it)
+  --loud           stronger and noisier: higher, no fades, Apple's click waveforms
+  --hz N           buzz frequency, 95 to 400 (default \(Int(Style.quiet.hz)), or \(Int(Style.loud.hz)) with --loud)
+  --strength N     strength, 0 to 1 (default \(Style.quiet.strength), or 1 with --loud);
+                   buzzes stop getting stronger at 0.75, and Apple's clicks ignore it
   --repeat N       play the pattern N times
   -h, --help       show this help
 
@@ -346,7 +378,7 @@ while !arguments.isEmpty {
     case "-h", "--help": print(help); exit(0)
     case "--now": waitForFinger = false
     case "--loud": style = .loud
-    case "--hz": hz = number(for: argument, in: 40...400)
+    case "--hz": hz = number(for: argument, in: 95...400)
     case "--strength": strength = number(for: argument, in: 0...1)
     case "--repeat": repeats = Int(number(for: argument, in: 1...100))
     default:
@@ -381,6 +413,7 @@ if waitForFinger {
     wait(until: nowMS() + 350)
 }
 
+requestRealTime()
 switch name {
 case "demo":
     for pattern in patterns where stopRequested == 0 {
