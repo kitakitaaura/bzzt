@@ -77,6 +77,8 @@ struct Detector {
     static let settle = 3.0
     /// Until this long after the start, a tap can still get stronger, in ms.
     static let growth = 12.0
+    /// How long to watch a hit before judging how deep it is, in ms. Bass takes a while to build up.
+    static let depthTime = 40.0
     /// Only sound below this feeds the buzz, in Hz.
     static let bassHz = 100.0
     /// The buzz starts and stops at these shares of recent loudness.
@@ -90,10 +92,14 @@ struct Detector {
         var age: Int
         /// False when this makes the previous tap stronger.
         var isNew: Bool
+        /// How many times louder it is than everything in the seconds before it.
+        var surprise: Float
     }
 
     /// Current buzz strength, 0 to 1.
     private(set) var buzz: Float = 0
+    /// How much of the latest hit is bass, 0 to 1. Settles `depthTime` after the hit.
+    private(set) var depth: Float = 0
 
     private var lowPass1: LowPass
     private var lowPass2: LowPass
@@ -104,7 +110,12 @@ struct Detector {
     private var buzzing = false
     private var sinceTap: Int
     private var tapStrength: Float = 0
-    private let gapSamples, settleSamples, growthSamples: Int
+    /// The loudness 5 to 10 ms ago, from before a hit began to raise it.
+    private var earlier: (Float, Float) = (0, 0)
+    private var sinceEarlier = 0
+    private var before: Float = 0
+    private var hitPeak: Float = 0, hitBass: Float = 0
+    private let gapSamples, settleSamples, growthSamples, depthSamples, earlierSamples: Int
 
     init(rate: Double) {
         lowPass1 = LowPass(hz: Self.bassHz, rate: rate)
@@ -116,6 +127,8 @@ struct Detector {
         gapSamples = Int(Self.tapGap / 1000 * rate)
         settleSamples = Int(Self.settle / 1000 * rate)
         growthSamples = Int(Self.growth / 1000 * rate)
+        depthSamples = Int(Self.depthTime / 1000 * rate)
+        earlierSamples = Int(0.005 * rate)
         sinceTap = gapSamples
     }
 
@@ -126,6 +139,11 @@ struct Detector {
             let x = samples[i].isFinite ? samples[i] : 0
             let lowX = lowPass2.filter(lowPass1.filter(x))
             loudness.follow(abs(x))
+            sinceEarlier += 1
+            if sinceEarlier >= earlierSamples {
+                earlier = (earlier.1, loudness.value)
+                sinceEarlier = 0
+            }
             bass.follow(abs(lowX))
             sinceTap = min(sinceTap + 1, gapSamples)
             let wholeJump = whole.jumped(x)
@@ -134,13 +152,21 @@ struct Detector {
             if (wholeJump || lowJump) && sinceTap == gapSamples {
                 sinceTap = 0
                 tapStrength = 0
+                before = max(earlier.0, Self.silence)
+                (hitPeak, hitBass) = (0, 0)
+            }
+            if sinceTap <= depthSamples {
+                hitPeak = max(hitPeak, whole.fast.value)
+                hitBass = max(hitBass, low.fast.value)
+                depth = min(1, hitBass / max(hitPeak, Self.silence))
             }
             if sinceTap >= settleSamples && sinceTap <= growthSamples {
                 let size = min(1, max(whole.fast.value, low.fast.value) / max(loudness.value, Self.silence))
                 let isNew = sinceTap == settleSamples
                 if isNew || size > tapStrength * 1.15 {
                     tapStrength = max(0.25, size)
-                    tap = Tap(strength: tapStrength, age: sinceTap + count - 1 - i, isNew: isNew || tap?.isNew == true)
+                    tap = Tap(strength: tapStrength, age: sinceTap + count - 1 - i, isNew: isNew || tap?.isNew == true,
+                              surprise: max(whole.fast.value, low.fast.value) / before)
                 }
             }
         }

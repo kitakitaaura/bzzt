@@ -24,6 +24,7 @@ Rest a finger on the trackpad and it starts. `make install` copies it to `~/.loc
 ./bzzt tune               the same buzz at several settings
 ./bzzt --hz 150           ring at the frequency you liked
 ./bzzt --loud             stronger, and much easier to hear
+./bzzt max                the loudest buzz it can make, for 3 seconds
 make && ./bzzt notify     feel it when a build finishes (add --now to skip the wait for a finger)
 ```
 
@@ -38,16 +39,48 @@ fade out as the sound does. Both are measured against how loud things have been 
 both work. `--strength` and `--hz`
 apply here too, and `--verbose` prints each sudden sound and its delay.
 
+It also recognises some sounds, with the sound recogniser built into macOS, and lets them die away differently:
+
+- Gunshots and explosions end short if they have little bass, and rumble on if they have a lot.
+- Thunder rumbles longest. Breaking glass ends shortest.
+- While people talk, the trackpad stays still, apart from sounds clearly louder than the voices.
+- Music feels the way it does without the recogniser.
+
+A name for a sound comes about half a second after it, or about a second for thunder. So a hit never waits for one, and a
+lone gunshot feels like any other hit. bzzt remembers a gunshot, explosion or breaking glass for 3 seconds, so the next
+ones get their own feel. When people start talking, voices can still be felt for the first second or so, because the recogniser needs a second of sound to go on.
+
+It makes mistakes. In tests with single recordings played alone, it named 16 of 20 gunshots, 12 of 15 breaking glasses and
+11 of 15 thunderclaps, and 12 of 20 clips labelled as explosions, though many of those held other sounds. Many gunshots are missed under talking, above all when they are no louder than the voices. It has not
+been tried on a real film or game, or on songs with vocals, where rap could pass for talking. `--verbose` prints what it hears.
+
 Clicks share the motor with the buzz, which would drown them. bzzt watches how hard your finger presses, stops the
 buzz just before a click, and lets it swell back about a tenth of a second later. If a click comes too suddenly for
-that, bzzt plays a strong click itself.
+that, bzzt plays a strong click itself. Pressing hard without clicking can make the buzz dip for a moment. `--verbose`
+prints the finger pressure before each click it missed, and `predictor.swift` holds the numbers to change.
 
 Needs macOS 14.2 or later. The first time, macOS asks whether bzzt may record system audio, and it may ask again
 after you rebuild. If you said no, allow it in System Settings > Privacy & Security > Screen & System Audio
 Recording. bzzt examines the sound in memory and never saves or sends it. It doesn't use the microphone.
 
-A swell starts about 27 to 40 ms after its sound, measured on the Mac below. macOS takes 23 ms of that to hand
-over the audio.
+A swell starts about 50 ms after you hear its sound (37 to 53 ms), on the Mac below. That was measured from test sounds
+sent at known times to the first motor command, less the 16 ms that macOS says the speakers add. About 41 ms of the
+delay before subtracting comes from macOS handing over the audio. macOS holds back 1024 samples whatever the sample
+rate, so bzzt captures at 192 kHz to get through them faster. That saves about 19 ms over 44.1 kHz. The delay can be up
+to about 20 ms shorter for apps that were already playing when `listen` started.
+
+### Start at login
+
+```sh
+make autostart    # run listen in the background now, and at every login
+make autostop     # stop it, and stop starting it
+```
+
+It runs the copy in this folder, so run `make autostart` again if you rebuild or move it. Only one `listen` runs at a time.
+If one is already running when you log in or turn this on, the background one waits and then takes over.
+
+`listen` uses about 8 MB of memory until it first hears something, then about 35 MB, because it loads the sound recogniser.
+The patterns use about 3 MB.
 
 ## What to expect
 
@@ -58,18 +91,21 @@ glass fixed in a laptop, not a whole phone in your hand.
 
 `MultitouchSupport` is the private framework macOS uses for the trackpad.
 
-- Buzzes are sine tones. The driver stores a tone's length and wavelength in one byte each, in 1/24 ms steps, so
-  one call lasts at most 10.6 ms and the lowest tone is about 94 Hz. Anything longer is cut without an error.
-  bzzt sends whole cycles back to back so the motor never pauses.
-- By default they are low (120 Hz), at 0.4 strength, and fade in and out. Ears are much less sensitive to low
-  tones, and abrupt edges are heard as clicks. Taps are one or two cycles of a low tone.
+- By default, buzzes are a train of the motor's own bell-shaped pulses, 120 a second, that fade in and out. Sine tones
+  come out of this motor full of overtones, which the laptop's body amplifies between 200 and 500 Hz into a harsh,
+  glassy sound. Measured with the microphone on the Mac below, bell pulses were about 10 to 15 dB quieter to the ear
+  for a similar shake. They are quietest at 120 and 130 Hz, and past a strength of 30 (of the motor's 70) it stalls.
+- `--loud`, taps, and buzzes above 150 Hz use sine tones. The driver stores a tone's length and wavelength in one byte
+  each, in 1/24 ms steps, so one call lasts at most 10.6 ms and the lowest tone is about 94 Hz. Anything longer is cut
+  without an error. bzzt sends whole cycles back to back so the motor never pauses.
 - `--loud` plays buzzes at 170 Hz and 0.75 strength, the most this motor sustains without stalling, and uses the click waveforms built into macOS for most taps.
 
 The patterns are approximations made by hand, not Apple's own iPhone haptics. They sit in one table at the top
 of `main.swift`, below the quiet and loud settings, so they are easy to change.
 
 - `listen` reads the system's sound through a Core Audio tap. `detector.swift` decides what counts as bass or a sudden
-  sound, `Feel` in `listen.swift` sets how they feel, and `make test` checks the detector against made-up sounds.
+  sound, `recogniser.swift` names it, and `Feel` in `feel.swift` sets how it all feels. `make test` checks them against
+  made-up sounds.
 
 ## Limits
 
@@ -81,3 +117,26 @@ of `main.swift`, below the quiet and loud settings, so they are easy to change.
 
 The way of playing tones on the motor comes from [nospeaker](https://github.com/os6/nospeaker) by Cody
 Collier (MIT), which makes the trackpad talk.
+
+## Graphs
+
+![Timelines of six patterns. Ring is one long buzz that fades in and out, notify is two short buzzes, heartbeat is pairs of beats, and the rest are taps.](docs/patterns.png)
+
+![A drum and bass loop above the vibration it causes. Each drum hit or bass note starts a swell that fades with it.](docs/listen.png)
+
+The vibration is worked out by bzzt's own code from a made-up loop, not measured on the glass. The exact shape of each
+pulse is approximate in all of these graphs.
+
+![Finger pressure rises before a click. bzzt notices 30 ms ahead, stops the buzz, and lets it swell back 110 ms after the click.](docs/clicks.png)
+
+The pressure is from one real press. The buzz is worked out from bzzt's rules for it.
+
+![Bell pulses sounded 10, 15 and 12 dB quieter than sine tones at strengths 0.25, 0.35 and 0.5.](docs/quieter.png)
+
+Each point is the middle of three rounds, and the bars show their spread. The shake differed by up to 6 dB between the
+two.
+
+![Noise for the same shake against frequency. Soft pulses are lowest at 120 and 130 Hz and stay below sine tones from 100 to 150 Hz.](docs/frequency.png)
+
+Measured with steady buzzes: soft pulses at full strength, sine tones at 0.3. At bzzt's default strength the gap is
+smaller. `uv run --with matplotlib docs/graphs.py` redraws all of these.

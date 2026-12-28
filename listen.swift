@@ -12,9 +12,12 @@ final class Heard: @unchecked Sendable {
     struct News {
         var buzz: Float = 0
         var tap: Float = 0
-        /// When the tap's sample was captured, on the same clock as nowMS().
+        /// When macOS says the tap's sample was captured, on the same clock as nowMS(). That is up to 35 ms after the
+        /// sound left for the speakers.
         var tapTime = 0.0
         var tapIsNew = false
+        var surprise: Float = 0
+        var depth: Float = 0
         /// How old the newest sample was when macOS delivered it, in ms.
         var lag = 0.0
         var updated = 0.0
@@ -27,11 +30,13 @@ final class Heard: @unchecked Sendable {
 
     init() { lock.initialize(to: os_unfair_lock()) }
 
-    func report(buzz: Float, tap: Detector.Tap?, endTime: Double, rate: Double, sound: Bool) {
+    func report(buzz: Float, depth: Float, tap: Detector.Tap?, endTime: Double, rate: Double, sound: Bool) {
         os_unfair_lock_lock(lock)
         news.buzz = buzz
+        news.depth = depth
         if let tap {
             news.tap = max(news.tap, tap.strength)
+            news.surprise = max(news.surprise, tap.surprise)
             if tap.isNew {
                 news.tapTime = endTime - Double(tap.age) * 1000 / rate
                 news.tapIsNew = true
@@ -50,6 +55,7 @@ final class Heard: @unchecked Sendable {
         defer { os_unfair_lock_unlock(lock) }
         var current = news
         news.tap = 0
+        news.surprise = 0
         news.tapIsNew = false
         if nowMS() - current.updated > 50 { current.buzz = 0 }
         return current
@@ -62,21 +68,17 @@ final class SystemAudio {
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var device = AudioObjectID(kAudioObjectUnknown)
     private var callback: AudioDeviceIOProcID?
+    private var recogniser: Recogniser?
 
-    init(into heard: Heard) {
+    /// What the recogniser makes of the last second.
+    var scene: Scene { recogniser?.scene ?? Scene() }
+
+    init(into heard: Heard, verbose: Bool) {
         let description = CATapDescription(monoGlobalTapButExcludeProcesses: [])
         description.name = "bzzt"
         description.isPrivate = true
         description.muteBehavior = .unmuted
         check(AudioHardwareCreateProcessTap(description, &tap))
-
-        var format = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout.size(ofValue: format))
-        var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        check(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format))
-        let rate = format.mSampleRate
 
         // A tap can only be read through a device, so make a private one that holds nothing else.
         let settings: [String: Any] = [
@@ -87,9 +89,16 @@ final class SystemAudio {
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString]],
         ]
         check(AudioHardwareCreateAggregateDevice(settings as CFDictionary, &device))
-        var frames: UInt32 = 128
-        address.mSelector = kAudioDevicePropertyBufferFrameSize
+        let rate = Self.speedUp(device)
+        var frames = UInt32(rate / 750)  // 1.3 ms
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
         AudioObjectSetPropertyData(device, &address, 0, nil, 4, &frames)  // if refused, only the delay grows
+
+        let recogniser = Recogniser(rate: rate) { if verbose { print("heard: \($0.name)") } }
+        recogniser.start()
+        self.recogniser = recogniser
 
         var detector = Detector(rate: rate)
         check(AudioDeviceCreateIOProcIDWithBlock(&callback, device, nil) { _, input, inputTime, _, _ in
@@ -97,12 +106,36 @@ final class SystemAudio {
             guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { return }
             let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
             let hit = detector.process(data, count: count)
-            var sound = false
-            for i in 0..<count where data[i] != 0 { sound = true; break }
+            var sound = false, audible = false
+            for i in 0..<count where data[i] != 0 {
+                sound = true
+                if abs(data[i]) > Detector.silence { audible = true; break }
+            }
+            recogniser.add(data, count: count, isSilent: !audible)
             let endTime = hostMS(inputTime.pointee.mHostTime) + Double(count) * 1000 / rate
-            heard.report(buzz: detector.buzz, tap: hit, endTime: endTime, rate: rate, sound: sound)
+            heard.report(buzz: detector.buzz, depth: detector.depth, tap: hit, endTime: endTime, rate: rate, sound: sound)
         })
         check(AudioDeviceStart(device, callback))
+    }
+
+    /// macOS holds back a fixed 1024 samples of a tap, so the faster they pass, the sooner they arrive: 23 ms at
+    /// 44.1 kHz, 5 ms at 192 kHz. This changes only bzzt's own private device. Returns the rate it ends up with.
+    private static func speedUp(_ device: AudioObjectID) -> Double {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var wanted = 192_000.0
+        let accepted = AudioObjectSetPropertyData(device, &address, 0, nil, 8, &wanted) == noErr
+        var rate = 0.0
+        // The change may take a moment to show.
+        for _ in 0..<50 {
+            var size = UInt32(MemoryLayout.size(ofValue: rate))
+            AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate)
+            if rate == wanted || (!accepted && rate > 0) { break }
+            usleep(10_000)
+        }
+        if rate <= 0 { fail("macOS would not say how fast it delivers the system's sound.") }
+        return rate
     }
 
     func stop() {
@@ -110,6 +143,7 @@ final class SystemAudio {
             AudioDeviceStop(device, callback)
             AudioDeviceDestroyIOProcID(device, callback)
         }
+        recogniser?.stop()
         AudioHardwareDestroyAggregateDevice(device)
         AudioHardwareDestroyProcessTap(tap)
     }
@@ -159,29 +193,26 @@ func becomeOwnProgram() {
     posix_spawn(&pid, path, nil, &attributes, CommandLine.unsafeArgv, environ)
 }
 
+/// Two copies would fight over the motor. The one started at login waits for its turn; any other says so and stops.
+func waitToBeOnlyListener() {
+    let path = NSHomeDirectory() + "/Library/Caches/io.github.kitakitaaura.bzzt.lock"
+    // Left open on purpose: the lock lasts until this program ends, however it ends.
+    let file = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    if file < 0 { return }
+    while flock(file, LOCK_EX | LOCK_NB) != 0 {
+        if getenv("BZZT_AT_LOGIN") == nil {
+            print("bzzt listen is already running. If it starts at login, `make autostop` turns that off.")
+            exit(0)
+        }
+        if stopRequested != 0 { exit(0) }
+        sleep(2)
+    }
+}
+
 let permissionHelp = """
-Sound is playing, but macOS is giving bzzt only silence. Allow bzzt under
+An app is using the speakers, but bzzt hears only silence. If you can hear something, allow bzzt under
 System Settings > Privacy & Security > Screen & System Audio Recording > System Audio Recording Only.
 """
-
-/// How sound feels. Edit these to retune.
-enum Feel {
-    /// How strong bass and sudden sounds are, before --strength.
-    static let bass = 0.85
-    static let hit = 0.6
-    /// How gently a swell comes in, in ms. Lower feels more like a tap.
-    static let rise = 25.0
-    /// How slowly it fades out, in ms.
-    static let fade = 110.0
-    /// How long a sudden sound lingers when no bass carries it, in ms.
-    static let linger = 160.0
-    /// How long the buzz stays silent after a click so the click stands out, in ms.
-    static let clickPause = 110.0
-    /// Played when a click came too suddenly to hush the buzz first. These are Apple's click waveforms: 1...6, 15
-    /// or 16.
-    static let press: Int32 = 6
-    static let release: Int32 = 4
-}
 
 /// Sees clicks coming. The motor also makes the trackpad's own clicks, and a buzz drowns them, so the buzz has to
 /// stop just before one. Pressure climbs steadily for some 40 ms before a click, which gives enough warning.
@@ -197,13 +228,12 @@ final class ClickWatcher: @unchecked Sendable {
 
     private let motor: Motor
     private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
-    private var pressure: Float = 0
+    private var predictor = ClickPredictor()
     private var hushedAt = -1e9
-    private var isDown = false
-    /// The pressures at which clicks happen. They depend on the click setting in System Settings, so they are
-    /// corrected with every click.
-    private var pressPoint: Float = 118
-    private var releasePoint: Float = 75
+    /// When the warning now in force began.
+    private var warnedAt = -1e9
+    /// The latest pressure readings, oldest first.
+    private var readings = [Float](repeating: 0, count: 8)
 
     private var presses: UInt32 = 0
     private var releases: UInt32 = 0
@@ -228,21 +258,35 @@ final class ClickWatcher: @unchecked Sendable {
     }
 
     private func frame(_ newPressure: Float?) {
+        // Asked anew each time, because a press and its release can both slip by between two looks at the totals.
+        let isDown = CGEventSource.buttonState(.hidSystemState, button: .left)
+            || CGEventSource.buttonState(.hidSystemState, button: .right)
         locked {
-            let now = newPressure ?? 0
-            let change = now - pressure
-            pressure = now
-            guard newPressure != nil, abs(change) >= 6 else { return }  // a resting finger wavers less than this
-            let soon = now + change * 2.5  // about 20 ms ahead
-            let coming = isDown ? change < 0 && soon < releasePoint + 10 : change > 0 && soon > pressPoint - 13
-            if coming { hushedAt = nowMS() }
+            for i in 1..<readings.count { readings[i - 1] = readings[i] }
+            readings[readings.count - 1] = newPressure ?? 0
+            guard predictor.read(newPressure, isDown: isDown) else { return }
+            let now = nowMS()
+            if now - hushedAt > Self.hushTime { warnedAt = now }
+            hushedAt = now
+        }
+    }
+
+    /// How long to stay quiet for a click that then doesn't come, in ms.
+    static let hushTime = 60.0
+
+    /// What was known before the click that just happened, for --verbose.
+    var story: String {
+        locked {
+            let now = nowMS()
+            let warning = now - hushedAt > Self.hushTime ? "no warning" : "\(Int(now - warnedAt)) ms of warning"
+            return warning + ", pressure " + readings.map { "\(Int($0))" }.joined(separator: " ")
         }
     }
 
     /// When a coming click was last noticed.
     var lastHush: Double { locked { hushedAt } }
     /// Whether a finger is pressing at all, so a click is possible.
-    var isTouched: Bool { locked { pressure > 0 } }
+    var isTouched: Bool { locked { predictor.pressure > 0 } }
 
     /// The click since the last call, if any, from macOS's running totals. That needs no permission, and says
     /// nothing about where or what was clicked. A press wins if both happened.
@@ -255,13 +299,7 @@ final class ClickWatcher: @unchecked Sendable {
         defer { (presses, releases) = (newPresses, newReleases) }
         let click: Click? = newPresses != presses ? .press : newReleases != releases ? .release : nil
         guard let click else { return nil }
-        return locked {
-            if pressure == 0 { return nil }  // another mouse, or a tap that didn't press
-            isDown = click == .press
-            if click == .press { pressPoint += (min(max(pressure, 40), 250) - pressPoint) * 0.3 }
-            if click == .release { releasePoint += (min(max(pressure, 20), 200) - releasePoint) * 0.3 }
-            return click
-        }
+        return isTouched ? click : nil  // otherwise it was another mouse, or a tap that didn't press
     }
 }
 
@@ -269,22 +307,17 @@ final class ClickWatcher: @unchecked Sendable {
 func listen(motor: Motor, style: Style, verbose: Bool) {
     let heard = Heard()
     var output = SystemAudio.defaultOutput()
-    var audio = SystemAudio(into: heard)
+    var audio = SystemAudio(into: heard, verbose: verbose)
     defer { audio.stop() }
 
     let wavelength = (Motor.stepsPerMS * 1000 / style.hz).rounded()
     let cycles = max(1, (Motor.maxSteps / wavelength).rounded(.down))
     let chunk = wavelength * cycles / Motor.stepsPerMS
 
-    // How far a value moves in one chunk to follow its target over `ms`.
-    func step(_ ms: Double) -> Double { 1 - exp(-chunk / ms) }
-    let rise = step(Feel.rise), fade = step(Feel.fade), linger = 1 - step(Feel.linger)
-
-    var level = 0.0, hit = 0.0, buzzing = false
+    var swell = Swell(chunk: chunk), buzzing = false
     var next = 0.0
     let clicks = ClickWatcher(motor: motor)
     defer { clicks.stop() }
-    let hushTime = 60.0  // how long to stay quiet for a click that then doesn't come
     var pausedUntil = 0.0
     var buzzEnd = 0.0
     var delays: [Double] = []
@@ -306,33 +339,31 @@ func listen(motor: Motor, style: Style, verbose: Bool) {
             if current != output || (silentChecks > 0 && silentChecks % 4 == 0) {
                 output = current
                 audio.stop()
-                audio = SystemAudio(into: heard)
+                audio = SystemAudio(into: heard, verbose: verbose)
             }
         }
 
         if let click = clicks.next(), buzzing || nowMS() < pausedUntil {
             let silence = nowMS() - buzzEnd
+            let story = verbose ? clicks.story : ""
             let hushed = silence >= 0  // the real click had the motor to itself
             if !hushed { motor.click(click == .press ? Feel.press : Feel.release) }
             pausedUntil = nowMS() + Feel.clickPause
             if verbose && silence < 1000 {
                 print("\(click == .press ? "press" : "release"): "
-                      + (hushed ? "buzz stopped \(Int(silence)) ms before" : "too sudden, click replayed"))
+                      + (hushed ? "buzz stopped \(Int(silence)) ms before" : "missed, click replayed (\(story))"))
             }
         }
-        pausedUntil = max(pausedUntil, clicks.lastHush + hushTime)
+        pausedUntil = max(pausedUntil, clicks.lastHush + ClickWatcher.hushTime)
         if nowMS() < pausedUntil {
-            hit = max(hit, Double(news.tap))
-            level = 0
+            swell.hold(tap: news.tap, surprise: news.surprise, scene: audio.scene)
             usleep(1000)
             next = nowMS()
             continue
         }
 
-        // Everything glides, so nothing strikes: sounds swell in, then fade with the bass.
-        hit = max(Double(news.tap), hit * linger)
-        let target = max(Double(news.buzz) * Feel.bass, hit * Feel.hit)
-        level += (target - level) * (target > level ? rise : fade)
+        let level = swell.step(tap: news.tap, surprise: news.surprise, buzz: news.buzz, depth: news.depth,
+                               scene: audio.scene)
         let strength = min(Player.maxSteadyStrength, level * style.strength * 1.5)
 
         buzzing = strength >= 0.01
@@ -351,18 +382,22 @@ func listen(motor: Motor, style: Style, verbose: Bool) {
         next = max(next, nowMS() - 1) + chunk
         let sent = nowMS()
         buzzEnd = sent + chunk
-        motor.tone(wavelength: wavelength, cycles: cycles, strength: strength)
+        if style.usesSoftPulses {
+            motor.softPulse(strength: strength)
+        } else {
+            motor.tone(wavelength: wavelength, cycles: cycles, strength: strength)
+        }
         if news.tapIsNew {
             delays.append(sent - news.tapTime)
             if verbose {
-                print(String(format: "hit %.2f: sent to the motor %.1f ms after the sound (macOS took %.1f ms to deliver it)",
+                print(String(format: "hit %.2f: sent to the motor %.1f ms after macOS captured it (%.1f ms of that was delivery)",
                              news.tap, sent - news.tapTime, news.lag))
             }
         }
     }
     if verbose && !delays.isEmpty {
         delays.sort()
-        print(String(format: "\n%d hits, sound to motor command: middle %.1f ms, worst %.1f ms",
+        print(String(format: "\n%d hits, capture to motor command: middle %.1f ms, worst %.1f ms. macOS captures late, so the full delay is longer.",
                      delays.count, delays[delays.count / 2], delays.last!))
     }
 }

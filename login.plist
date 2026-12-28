@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.kitakitaaura.bzzt</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>BZZT_PATH</string>
+		<string>listen</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>BZZT_AT_LOGIN</key>
+		<string>1</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Starts it again if it fails, for example because sound wasn't ready yet. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<!-- Without this, macOS may slow it down as background work, and the vibration would come late. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>

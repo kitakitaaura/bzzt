@@ -1,5 +1,9 @@
 PREFIX ?= $(HOME)/.local
-SOURCES = main.swift detector.swift listen.swift
+LABEL = io.github.kitakitaaura.bzzt
+DOMAIN = gui/$(shell id -u)
+AGENT = $(HOME)/Library/LaunchAgents/$(LABEL).plist
+SOURCES = main.swift detector.swift feel.swift recogniser.swift predictor.swift listen.swift
+TESTED = detector.swift feel.swift recogniser.swift predictor.swift
 
 # bzzt.plist goes inside the program, so macOS can show why it asks for system audio.
 bzzt: $(SOURCES) bzzt.plist
@@ -12,12 +16,26 @@ install: bzzt
 	mkdir -p "$(PREFIX)/bin"
 	install -m 755 bzzt "$(PREFIX)/bin/bzzt"
 
-test: detector.swift tests/main.swift
+# Runs `bzzt listen` in the background from now on, and at every login. Run it again after a rebuild.
+autostart: bzzt
+	mkdir -p "$(HOME)/Library/LaunchAgents"
+	sed 's|BZZT_PATH|$(CURDIR)/bzzt|' login.plist > "$(AGENT)"
+	launchctl enable $(DOMAIN)/$(LABEL)
+	launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null || true
+	while launchctl print $(DOMAIN)/$(LABEL) >/dev/null 2>&1; do sleep 0.2; done
+	launchctl bootstrap $(DOMAIN) "$(AGENT)"
+
+# Stops it and keeps it off. Its settings file stays, switched off.
+autostop:
+	launchctl disable $(DOMAIN)/$(LABEL)
+	launchctl bootout $(DOMAIN)/$(LABEL) 2>/dev/null || true
+
+test: $(TESTED) tests/main.swift
 	mkdir -p build
-	swiftc -O detector.swift tests/main.swift -o build/tests
+	swiftc -O $(TESTED) tests/main.swift -o build/tests
 	./build/tests
 
 clean:
 	rm -rf bzzt build
 
-.PHONY: install test clean
+.PHONY: install autostart autostop test clean
