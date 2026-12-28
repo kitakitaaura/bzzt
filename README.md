@@ -25,6 +25,7 @@ the sound never leaves your mac. bzzt doesn't save it, and it doesn't use the mi
 ## what it does
 
 - vibrates with bass, drums and sudden sounds
+- gives kick drums in music an extra push
 - vibrates longer for thunder and big explosions, and shorter for breaking glass
 - pauses when you click, so you can still feel the click
 - gets softer when you turn the speakers down, and stops when you mute them
@@ -99,7 +100,7 @@ if you said no by mistake, turn bzzt on in system settings > privacy & security 
 
 - it's weaker than a phone. a phone shakes as a whole, but this motor only moves the glass.
 - you feel each sound about 50 ms after you hear it. most of that is macos.
-- it sometimes gets a sound wrong. it hasn't been tried on a real film or game yet.
+- it sometimes gets a sound wrong.
 - it's only been tested on one mac, an m4 macbook pro with macos 15.6.1.
 - it uses a private part of macos, so an update could break it.
 

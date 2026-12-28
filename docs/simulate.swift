@@ -1,30 +1,32 @@
-// Runs bzzt's own sound detector on a made-up beat and prints what `bzzt listen` would send to the motor, as JSON
-// for graphs.py. Moves no motor. Give it audio files to print only each one's strongest level instead.
+// Runs bzzt's own code on a made-up beat, as if music had been playing for a while, and prints what `bzzt listen` would
+// send to the motor, as JSON for graphs.py. Moves no motor. Give it audio files to print only each one's strongest level
+// instead.
 //
-//   swiftc -O detector.swift docs/simulate.swift -parse-as-library -o build/simulate && ./build/simulate > docs/beat.json
+//   swiftc -O detector.swift feel.swift recogniser.swift docs/simulate.swift -parse-as-library -o build/simulate && ./build/simulate > docs/beat.json
 
 import AVFoundation
 
-// Copied from `Feel`, `Style.quiet`, `listen` and `Motor.softPulse`.
-let bassLevel = 0.85, hitLevel = 0.6, riseMS = 25.0, fadeMS = 110.0, lingerMS = 160.0
+func nowMS() -> Double { 0 }  // the recogniser wants it, but doesn't run here
+
+// Copied from `Style.quiet`, `listen` and `Motor.softPulse`.
 let styleStrength = 0.44, chunkMS = 1000.0 / 120
 
 struct Pulse { var ms: Double; var strength: Double; var steps: Int }
 
 func pulses(_ samples: [Float], rate: Double) -> [Pulse] {
     var detector = Detector(rate: rate), out: [Pulse] = []
-    var level = 0.0, hit = 0.0, tap = 0.0, leftover = 0.0, next = chunkMS
-    func step(_ ms: Double) -> Double { 1 - exp(-chunkMS / ms) }
+    var swell = Swell(chunk: chunkMS), tap: Float = 0, kick: Float = 0, leftover = 0.0, next = chunkMS
+    let limit = min(1, cbrt(30.0 / 208) / (styleStrength * 1.5))
     samples.withUnsafeBufferPointer { all in
         for start in stride(from: 0, to: all.count - 127, by: 128) {
-            if let news = detector.process(all.baseAddress! + start, count: 128) { tap = max(tap, Double(news.strength)) }
+            if let news = detector.process(all.baseAddress! + start, count: 128) { tap = max(tap, news.strength) }
+            kick = max(kick, detector.kick)
             let now = Double(start + 128) / rate * 1000
             guard now >= next else { continue }
             next += chunkMS
-            hit = max(tap, hit * (1 - step(lingerMS)))
-            tap = 0
-            let target = max(Double(detector.buzz) * bassLevel, hit * hitLevel)
-            level += (target - level) * step(target > level ? riseMS : fadeMS)
+            let level = swell.step(tap: tap, buzz: detector.buzz, kick: kick, depth: detector.depth,
+                                   scene: Scene(isMusic: true), limit: limit)
+            (tap, kick) = (0, 0)
             let strength = min(0.75, level * styleStrength * 1.5)
             let wanted = min(30, 208 * pow(strength, 3))
             guard strength >= 0.01, wanted >= 0.5 else { leftover = 0; out.append(Pulse(ms: now, strength: strength, steps: 0)); continue }

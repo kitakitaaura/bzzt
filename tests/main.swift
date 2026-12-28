@@ -83,6 +83,34 @@ func expect(_ name: String, _ passes: Bool) {
     print("\(passes ? "ok  " : "FAIL") \(name)")
 }
 
+// When each kick began, in seconds, at the rate `listen` runs at.
+func kickTimes(_ seconds: Double, _ f: (Double) -> Double) -> [Double] {
+    let rate = 192_000.0
+    var detector = Detector(rate: rate), times: [Double] = [], wasKick = false
+    let samples = (0..<Int(seconds * rate)).map { Float(f(Double($0) / rate)) }
+    samples.withUnsafeBufferPointer { all in
+        for start in stride(from: 0, to: all.count - 255, by: 256) {
+            _ = detector.process(all.baseAddress! + start, count: 256)
+            let isKick = detector.kick > (wasKick ? 0 : 0.5)
+            if isKick && !wasKick { times.append(Double(start + 256) / rate) }
+            wasKick = isKick
+        }
+    }
+    return times
+}
+// Two kicks a second, the first after a second.
+func beat(_ t: Double) -> Double { t < 1 ? 0 : 0.5 * kick(t.truncatingRemainder(dividingBy: 0.5)) }
+func isOnBeat(_ times: [Double], within late: Double = 0.03) -> Bool {
+    times.count == 10 && times.enumerated().allSatisfy { (0...late).contains($1 - 1 - Double($0) * 0.5) }
+}
+expect("kicks are found within 30 ms", isOnBeat(kickTimes(6, beat)))
+let held = kickTimes(6) { 0.25 * sin(2 * .pi * 48 * $0) + beat($0) }
+// This note cancels the start of each kick, so it takes a little longer.
+expect("each kick over a held bass note is found once", isOnBeat(held.filter { $0 > 0.9 }, within: 0.05))
+expect("held bass notes are no kicks once they have begun",
+       [32.0, 41, 50, 65, 80].allSatisfy { hz in kickTimes(4) { 0.5 * sin(2 * .pi * hz * $0) }.allSatisfy { $0 < 0.1 } })
+expect("claps and hiss are no kicks", kickTimes(4) { t in 0.5 * noise() * exp(-t.truncatingRemainder(dividingBy: 0.5) / 0.03) }.isEmpty)
+
 // The swell of one hit under a scene, in 8.3 ms steps.
 func swell(_ scene: Scene, depth: Float = 0) -> [Double] {
     var swell = Swell(chunk: 200.0 / 24)
@@ -114,6 +142,18 @@ expect("it drops off fast at low volume, without a jump, and is nothing when mut
        (0.43...0.48).contains(share(12.5)) && share(6.25) < 0.32 && abs(share(18.6) - share(18.9)) < 0.02
            && Feel.share(volume: -.infinity) == 0)
 
+// Bass at a steady level with one kick in it: how strong it is just before, at its strongest, and after the kick.
+func kickSwell(bass: Float, limit: Double) -> (before: Double, peak: Double, after: Double) {
+    var swell = Swell(chunk: 200.0 / 24)
+    let levels = (0..<120).map {
+        swell.step(tap: 0, buzz: bass, kick: (60..<66).contains($0) ? 1 : 0, depth: 1, scene: Scene(), limit: limit)
+    }
+    return (levels[59], levels[60..<75].max()!, levels[100])
+}
+let alone = kickSwell(bass: 0, limit: 1), over = kickSwell(bass: 0.6, limit: 1), loud = kickSwell(bass: 1, limit: 0.5)
+expect("a kick is felt alone and over bass", alone.peak > 0.5 && over.peak > over.before + 0.05 && over.after < over.before)
+expect("when bass already has the motor at its limit, it makes room after a kick", loud.before > 0.5 && loud.after < 0.42)
+
 func track(_ steps: [[(String, Double)]]) -> Scene {
     var tracker = SceneTracker()
     for step in steps { tracker.update(Scores(step)) }
@@ -125,6 +165,11 @@ expect("a bang is remembered, then forgotten",
            && track([[("gunshot_gunfire", 0.8)]] + Array(repeating: quiet, count: 20)).action == nil)
 expect("drums that sound a little like shots stay music",
        track([[("music", 0.9), ("gunshot_gunfire", 0.4)]]) == Scene())
+let song = [("music", 0.9)]
+expect("music counts after a second, survives a short break, and ends",
+       !track(Array(repeating: song, count: 4)).isMusic && track(Array(repeating: song, count: 5)).isMusic
+           && track(Array(repeating: song, count: 20) + Array(repeating: quiet, count: 8)).isMusic
+           && !track(Array(repeating: song, count: 20) + Array(repeating: quiet, count: 10)).isMusic)
 expect("talking changes nothing", track(Array(repeating: [("speech", 0.9), ("shout", 0.6)], count: 10)) == Scene())
 
 // A press that rises by `step` each reading, from a resting finger to a click at 124. Returns the readings of warning.

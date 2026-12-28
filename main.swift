@@ -250,18 +250,21 @@ final class Motor {
     /// The part of the last soft pulse's strength that was lost to rounding.
     private var leftover = 0.0
 
+    /// Bell pulses have their own scale of whole steps, and past 30 the motor stalls. `mostSoftStrength` reaches it.
+    static let mostSoftSteps = 30.0
+    static let mostSoftStrength = cbrt(mostSoftSteps / 208)
+
     /// Plays one rounded pulse, 8 ms long. Send one per wave to make a buzz.
     ///
     /// A sine tone comes out of this motor full of overtones, which the laptop's body amplifies between 200 and
     /// 500 Hz into a harsh, glassy sound. The motor's own bell-shaped pulse has few. Measured with the microphone, it
     /// was 10 to 14 dB quieter to the ear for the same shake.
     func softPulse(strength: Double) {
-        // Bell pulses have their own scale of whole steps. This matches the shake of a sine tone at `strength`. Past
-        // 30 the motor stalls.
-        let wanted = min(30, 208 * pow(max(0, strength), 3))
+        // This matches the shake of a sine tone at `strength`.
+        let wanted = min(Self.mostSoftSteps, 208 * pow(max(0, strength), 3))
         guard wanted >= 0.5 else { leftover = 0; return }
         // Carrying the rounding over to the next pulse keeps fades smooth.
-        let steps = min(30, max(1, (wanted + leftover).rounded()))
+        let steps = min(Self.mostSoftSteps, max(1, (wanted + leftover).rounded()))
         leftover = min(1, max(-1, wanted + leftover - steps))
         let definition: [String: Any] = [
             "BaseWaveform": ["Type": "Gaussian", "Amplitude": steps, "DurationMS": 8.0],

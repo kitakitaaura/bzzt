@@ -9,8 +9,10 @@ struct Scene: Equatable {
     enum Action { case bang, thunder, glass }
 
     var action: Action?
+    /// Whether music is playing. Kick drums only count then, so voices and films feel the way they did.
+    var isMusic = false
 
-    var name: String { action.map { "\($0)" } ?? "nothing special" }
+    var name: String { action.map { "\($0)" } ?? (isMusic ? "music" : "nothing special") }
 }
 
 /// How sure the recogniser is of each kind of sound, 0 to 1.
@@ -52,11 +54,19 @@ struct SceneTracker {
     /// An answer comes about half a second after its sound, too late for a lone shot. So a bang or breaking glass
     /// is remembered for this many results (3 seconds) to shape the ones that follow. Music ends it at once.
     static let memory = 15
+    /// Music starts once this many more results had it than not, and ends when that is used up. It counts up to
+    /// `musicMemory`, so a short break in a song changes nothing. A result comes every 0.2 seconds.
+    static let musicStart = 5
+    static let musicMemory = 10
 
     private(set) var scene = Scene()
     private var remembered = 0
+    private var musicCount = 0
 
     mutating func update(_ scores: Scores) {
+        musicCount = min(Self.musicMemory, max(0, musicCount + (scores.music >= Self.musical ? 1 : -1)))
+        if musicCount >= Self.musicStart { scene.isMusic = true }
+        if musicCount == 0 { scene.isMusic = false }
         let needed = scores.music >= Self.musical ? Self.clear : Self.enough
         let best = max(scores.bang, scores.thunder, scores.glass)
         if best < needed {

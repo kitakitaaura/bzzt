@@ -37,8 +37,20 @@ ones get their own feel.
 
 It makes mistakes. In tests with single recordings played alone, it named 16 of 20 gunshots, 12 of 15 breaking glasses and
 11 of 15 thunderclaps, and 12 of 20 clips labelled as explosions, though many of those held other sounds. Many gunshots
-are missed under talking, and then feel like any other hit. It has not been tried on a real film or game. `--verbose` prints
-what it hears.
+are missed under talking, and then feel like any other hit. `--verbose` prints what it hears.
+
+## Kick drums
+
+A held bass note hides a kick from the check for sudden sounds, which wants a sound to nearly double. So `KickFinder` in
+`detector.swift` looks only below 100 Hz, and asks how far the bass has climbed in the last few hundredths of a second.
+Each kick gets a quick push, and the bass drops by up to 30% after it so the next one stands out too.
+
+Kicks count only while the recogniser hears music, which takes about 2 seconds at the start of a song. Talking, and films
+without music, feel the way they would without this. A bass note that starts suddenly can also feel like a kick.
+
+This was tuned on two songs whose drums were available on their own, and on two mixes made from real kicks, at strength 0.44.
+There, 72 to 99% of kicks at least doubled the buzz just before them, where 29 to 91% did without it. The push begins
+about as late as any other swell (see Delay), but a kick that a bass note partly cancels can take 20 ms longer.
 
 ## Clicks
 

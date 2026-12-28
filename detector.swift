@@ -64,6 +64,67 @@ struct JumpDetector {
     }
 }
 
+/// Finds kick drums. A held bass note hides a kick from `JumpDetector`, which wants a sound to nearly double. This one
+/// asks only how far the bass has climbed in the last few hundredths of a second, next to the strongest bass of late.
+struct KickFinder {
+    // Edit these to retune.
+    /// A climb of this share of the strongest recent bass is where a kick starts to be felt, and where it is felt fully.
+    static let faint: Float = 0.2
+    static let full: Float = 0.5
+    /// How much of the whole sound the bass must be for the same, so hum and voices don't count.
+    static let thin: Float = 0.12
+    static let solid: Float = 0.25
+    /// A kick's tail can cancel a held bass note for a moment. When the note comes back, that is no new kick, so a climb
+    /// that starts sooner than this after a kick doesn't count, in ms.
+    static let kickGap = 100.0
+
+    /// How strong the kick is right now, 0 to 1. It lasts about as long as `lookBack`.
+    private(set) var strength: Float = 0
+
+    /// Bass is measured in slices of 2 ms. The loudest of the last 8 is its size, because the slowest bass swings back
+    /// only every 16 ms. The climb is measured from the lowest size in the last 24.
+    private static let size = 8, lookBack = 24
+    private let sliceSamples: Int
+    private let topFall: Float
+    private var peak: Float = 0
+    private var filled = 0, slice = 0
+    private var peaks: SIMD32<Float> = .zero
+    private var sizes: SIMD32<Float> = .zero
+    private var top: Float = 0
+    private var isClimbing = false, isEcho = false
+    private var sinceKick = 1000  // in slices
+
+    init(rate: Double) {
+        sliceSamples = Int(rate * 0.002)
+        topFall = exp(-2 / 4000)  // 4 seconds
+    }
+
+    /// Takes one sample of bass, and how loud the whole sound has been of late.
+    mutating func follow(_ bass: Float, loudness: Float) {
+        peak = max(peak, abs(bass))
+        filled += 1
+        guard filled == sliceSamples else { return }
+        slice += 1
+        peaks[slice % 32] = peak
+        (peak, filled) = (0, 0)
+        var now: Float = 0
+        for i in 0..<Self.size { now = max(now, peaks[(slice + 32 - i) % 32]) }
+        sizes[slice % 32] = now
+        var before = now
+        for i in 0..<Self.lookBack { before = min(before, sizes[(slice + 32 - i) % 32]) }
+        top = max(now, top * topFall)
+        let climb = now < Detector.silence ? 0 : Self.ramp((now - before) / top, Self.faint, Self.full)
+            * Self.ramp(now / max(loudness, Detector.silence), Self.thin, Self.solid)
+        sinceKick = min(sinceKick + 1, 1000)
+        if climb > 0 && !isClimbing { isEcho = Double(sinceKick) * 2 < Self.kickGap }
+        if climb >= 0.3 && strength < 0.3 && !isEcho { sinceKick = 0 }
+        isClimbing = climb > 0
+        strength = isEcho ? 0 : climb
+    }
+
+    private static func ramp(_ x: Float, _ from: Float, _ to: Float) -> Float { min(1, max(0, (x - from) / (to - from))) }
+}
+
 /// Feed it samples with `process`. It allocates nothing, so it can run in an audio callback.
 struct Detector {
     // Edit these to retune.
@@ -98,11 +159,14 @@ struct Detector {
     private(set) var buzz: Float = 0
     /// How much of the latest hit is bass, 0 to 1. Settles `depthTime` after the hit.
     private(set) var depth: Float = 0
+    /// How strong a kick drum is right now, 0 to 1.
+    var kick: Float { kicks.strength }
 
     private var lowPass1: LowPass
     private var lowPass2: LowPass
     private var whole: JumpDetector
     private var low: JumpDetector
+    private var kicks: KickFinder
     private var bass: Follower
     private var loudness: Follower  // recent loudness, which everything is measured against
     private var buzzing = false
@@ -116,6 +180,7 @@ struct Detector {
         lowPass2 = LowPass(hz: Self.bassHz, rate: rate)
         whole = JumpDetector(rate: rate)
         low = JumpDetector(rate: rate)
+        kicks = KickFinder(rate: rate)
         bass = Follower(riseMS: 4, fallMS: 90, rate: rate)
         loudness = Follower(riseMS: 1, fallMS: 5000, rate: rate)
         gapSamples = Int(Self.tapGap / 1000 * rate)
@@ -133,6 +198,7 @@ struct Detector {
             let lowX = lowPass2.filter(lowPass1.filter(x))
             loudness.follow(abs(x))
             bass.follow(abs(lowX))
+            kicks.follow(lowX, loudness: loudness.value)
             sinceTap = min(sinceTap + 1, gapSamples)
             let wholeJump = whole.jumped(x)
             // Bass that is a tiny part of the sound flutters, as in hiss or wind, so its jumps don't count.

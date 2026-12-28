@@ -17,6 +17,7 @@ final class Heard: @unchecked Sendable {
         var tapTime = 0.0
         var tapIsNew = false
         var depth: Float = 0
+        var kick: Float = 0
         /// How old the newest sample was when macOS delivered it, in ms.
         var lag = 0.0
         var updated = 0.0
@@ -29,10 +30,11 @@ final class Heard: @unchecked Sendable {
 
     init() { lock.initialize(to: os_unfair_lock()) }
 
-    func report(buzz: Float, depth: Float, tap: Detector.Tap?, endTime: Double, rate: Double, sound: Bool) {
+    func report(buzz: Float, kick: Float, depth: Float, tap: Detector.Tap?, endTime: Double, rate: Double, sound: Bool) {
         os_unfair_lock_lock(lock)
         news.buzz = buzz
         news.depth = depth
+        news.kick = max(news.kick, kick)
         if let tap {
             news.tap = max(news.tap, tap.strength)
             if tap.isNew {
@@ -44,7 +46,7 @@ final class Heard: @unchecked Sendable {
         news.lag = news.updated - endTime
         news.anySound = news.anySound || sound
         os_unfair_lock_unlock(lock)
-        if buzz > 0 || tap != nil { wake.signal() }
+        if buzz > 0 || kick > 0 || tap != nil { wake.signal() }
     }
 
     /// Forgets the wake-ups from while nothing waited for them.
@@ -57,6 +59,7 @@ final class Heard: @unchecked Sendable {
         var current = news
         news.tap = 0
         news.tapIsNew = false
+        news.kick = 0
         if nowMS() - current.updated > 50 { current.buzz = 0 }
         return current
     }
@@ -113,7 +116,7 @@ final class SystemAudio {
             }
             recogniser.add(data, count: count, isSilent: !audible)
             let endTime = hostMS(inputTime.pointee.mHostTime) + Double(count) * 1000 / rate
-            heard.report(buzz: detector.buzz, depth: detector.depth, tap: hit, endTime: endTime, rate: rate, sound: sound)
+            heard.report(buzz: detector.buzz, kick: detector.kick, depth: detector.depth, tap: hit, endTime: endTime, rate: rate, sound: sound)
         })
         check(AudioDeviceStart(device, callback))
     }
@@ -344,7 +347,7 @@ func listen(motor: Motor, style: Style, followsSettings: Bool, needsFinger: Bool
     defer { clicks.stop() }
     var pausedUntil = 0.0
     var buzzEnd = 0.0
-    var delays: [Double] = []
+    var delays: [Double] = [], wasKick = false
     var lastLook = -1e9, isPaused = false, volumeShare = 1.0
     var lastCheck = nowMS(), silentChecks = 0, toldAboutPermission = false
     if let notice = Settings.pauseNotice {
@@ -380,6 +383,7 @@ func listen(motor: Motor, style: Style, followsSettings: Bool, needsFinger: Bool
         let scene = audio?.scene ?? Scene()
 
         let news = heard.take()
+        let kick = scene.isMusic ? news.kick : 0
         if nowMS() - lastCheck > 1000 {
             lastCheck = nowMS()
             let current = SystemAudio.defaultOutput()
@@ -423,14 +427,18 @@ func listen(motor: Motor, style: Style, followsSettings: Bool, needsFinger: Bool
         }
         pausedUntil = max(pausedUntil, clicks.lastHush + ClickWatcher.hushTime)
         if nowMS() < pausedUntil {
-            swell.hold(tap: news.tap)
+            swell.hold(tap: news.tap, kick: kick)
             usleep(1000)
             next = nowMS()
             continue
         }
 
         let buzz = isPreview ? max(news.buzz, previewBass) : news.buzz
-        let level = swell.step(tap: news.tap, buzz: buzz, depth: news.depth, scene: scene)
+        if verbose && kick > 0 && !wasKick { print("kick") }
+        wasKick = kick > 0
+        let most = style.usesSoftPulses ? Motor.mostSoftStrength : Player.maxSteadyStrength
+        let level = swell.step(tap: news.tap, buzz: buzz, kick: kick, depth: news.depth, scene: scene,
+                               limit: min(1, most / max(style.strength * 1.5, 0.01)))
         let strength = min(Player.maxSteadyStrength, level * style.strength * 1.5)
 
         buzzing = strength >= 0.01

@@ -10,6 +10,13 @@ enum Feel {
     static let hit = 0.6
     /// How gently a swell comes in, in ms. Lower feels more like a tap.
     static let rise = 25.0
+    /// How strong a kick drum is, how quickly it comes in, and how long it lingers, both in ms.
+    static let kick = 0.65
+    static let kickRise = 10.0
+    static let kickLinger = 40.0
+    /// Bass drops by this share after a kick, so the next one stands out, and comes back over this many ms.
+    static let kickRoom = 0.3
+    static let roomLinger = 700.0
 
     /// How a sound dies away: how slowly the swell fades, and how long a sudden sound lingers when no bass carries
     /// it, both in ms.
@@ -69,6 +76,9 @@ struct Swell {
     let chunk: Double
     private(set) var level = 0.0
     private var hit = 0.0
+    private var kick = 0.0
+    /// How much the bass makes way for kicks, 0 to 1.
+    private var room = 0.0
     /// ms since the latest hit.
     private var age = 1e9
 
@@ -78,8 +88,9 @@ struct Swell {
     private func share(_ ms: Double) -> Double { 1 - exp(-chunk / ms) }
 
     /// Remembers a hit that can't be played yet, because a click needs the motor.
-    mutating func hold(tap: Float) {
+    mutating func hold(tap: Float, kick newKick: Float) {
         hit = max(hit, Double(tap))
+        kick = max(kick, Double(newKick))
         level = 0
         age = 0
     }
@@ -88,17 +99,27 @@ struct Swell {
     mutating func skip(ms: Double, scene: Scene, depth: Float) {
         age += ms
         hit *= exp(-ms / Feel.tail(scene, depth: depth).linger)
+        kick *= exp(-ms / Feel.kickLinger)
+        room *= exp(-ms / Feel.roomLinger)
         level = 0
     }
 
-    /// Moves one step on. `tap` is a new sudden sound, or 0.
-    mutating func step(tap: Float, buzz: Float, depth: Float, scene: Scene) -> Double {
+    /// Moves one step on. `tap` is a new sudden sound, or 0. `limit` is the level past which the motor gets no stronger.
+    /// Bass above it would leave a kick nowhere to go. Without kicks, neither `limit` nor `kick` changes anything.
+    mutating func step(tap: Float, buzz: Float, kick newKick: Float = 0, depth: Float, scene: Scene, limit: Double = 1) -> Double {
         age = tap > 0 ? 0 : age + chunk
         // Until a hit has been judged, it feels like any other.
         let tail = age < Detector.depthTime ? Feel.usual : Feel.tail(scene, depth: depth)
         hit = max(Double(tap), hit * (1 - share(tail.linger)))
-        let target = max(Double(buzz) * Feel.bass, hit * Feel.hit)
-        level += (target - level) * share(target > level ? Feel.rise : tail.fade)
+        kick = max(Double(newKick), kick * (1 - share(Feel.kickLinger)))
+        room = max(kick, room * (1 - share(Feel.roomLinger)))
+        let bass = Double(buzz) * Feel.bass
+        let capped = bass + (min(bass, limit) - bass) * min(1, room * 3)
+        let lowered = capped * (1 - Feel.kickRoom * room)
+        let punch = min(Feel.kick, limit) * kick
+        let target = max(lowered, hit * Feel.hit, punch)
+        let rise = Feel.rise + (Feel.kickRise - Feel.rise) * kick
+        level += (target - level) * share(target > level ? rise : tail.fade)
         return level
     }
 }
