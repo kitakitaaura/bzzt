@@ -1,0 +1,52 @@
+# bzzt
+
+iPhone-style vibration on a MacBook's trackpad.
+
+A Force Touch trackpad doesn't click. A small motor shakes the glass so that it feels like a click. bzzt
+drives that motor directly, for longer buzzes and for patterns like the ones a phone plays.
+
+## Run it
+
+Needs a Force Touch trackpad and Apple's Command Line Tools (`xcode-select --install`).
+
+```sh
+make
+./bzzt
+```
+
+Rest a finger on the trackpad and it starts. `make install` copies it to `~/.local/bin`.
+
+```text
+./bzzt                    incoming call
+./bzzt notify             two short buzzes
+./bzzt success            any pattern by name; --help lists them
+./bzzt demo               every pattern in turn
+./bzzt tune               the same buzz from 80 to 300 Hz
+./bzzt buzz --hz 200      a buzz at the frequency you liked
+make && ./bzzt notify     feel it when a build finishes (add --now to skip the wait for a finger)
+```
+
+You only feel it while touching the trackpad. It is weaker than a phone, because the motor moves a sheet of
+glass fixed in a laptop, not a whole phone in your hand.
+
+## How it works
+
+`MultitouchSupport` is the private framework macOS uses for the trackpad.
+
+- Buzzes are sine tones, 170 Hz by default, sent about 40 ms at a time in whole cycles.
+- Light, medium and heavy taps are click waveforms already built into macOS.
+- Soft and rigid taps are two cycles of a low or a high tone.
+
+The patterns are approximations made by hand, not Apple's own iPhone haptics. They sit in one table at the top
+of `bzzt.swift`, so they are easy to change.
+
+## Limits
+
+- The framework is private and undocumented, so a macOS update could break this.
+- Tested only on a MacBook Pro (Mac16,1, M4) with macOS 15.6.1. Magic Trackpads are untested.
+- Strength never goes past the motor's normal maximum.
+
+## Credit
+
+The way of playing tones on the motor comes from [nospeaker](https://github.com/os6/nospeaker) by Cody
+Collier (MIT), which makes the trackpad talk.
