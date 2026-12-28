@@ -7,8 +7,28 @@ import Foundation
 
 // MARK: - Patterns (edit these to retune)
 
-/// How fast the motor shakes during a buzz, in Hz. `bzzt tune` plays the alternatives.
-let defaultHz = 170.0
+/// How a buzz is played. Ears are far less sensitive to low tones, and a gentler push rattles the glass less.
+/// `bzzt tune` plays the alternatives.
+struct Style {
+    /// How fast the motor shakes, in Hz.
+    var hz: Double
+    /// 0 to 1.
+    var strength: Double
+    /// Longest fade at each end of a buzz, in ms. Abrupt edges are heard as clicks.
+    var fade: Double
+    /// Plays soft pulses in place of Apple's click waveforms, which are meant to be heard.
+    var softTaps: Bool
+
+    static let quiet = Style(hz: 80, strength: 0.5, fade: 60, softTaps: true)
+    static let loud = Style(hz: 170, strength: 1, fade: 0, softTaps: false)
+}
+
+/// The soft pulse that stands in for each click preset: (Hz, cycles, strength).
+let softClicks: [Int32: (Double, Double, Double)] = [
+    1: (120, 1, 0.5), 3: (100, 1, 0.6), 4: (90, 1, 0.8), 6: (80, 1.5, 1),
+]
+/// Sharper taps than this are lowered to it when taps are soft.
+let softTapMaxHz = 150.0
 
 enum Event {
     /// One of Apple's built-in click waveforms: 1...6, 15 or 16.
@@ -55,6 +75,10 @@ let patterns = [
     Pattern(name: "selection", about: "ticks, like spinning a picker wheel",
             events: (0..<8).map { .click(1, at: Double($0) * 70) }, period: 1000),
 ]
+
+/// What `bzzt tune` plays: (Hz, strength).
+let tuneSteps: [(Double, Double)] = [(50, 0.5), (50, 1), (65, 0.5), (65, 1), (80, 0.25), (80, 0.5), (80, 1),
+                 (110, 0.25), (110, 0.5), (170, 0.15), (170, 0.3)]
 
 // MARK: - Errors and interruption
 
@@ -217,24 +241,41 @@ final class Motor {
 
 struct Player {
     let motor: Motor
-    var hz = defaultHz
-    var strength = 1.0
+    var style: Style
 
-    /// The motor gets about 40 ms at a time, always whole cycles so chunks join at zero.
+    /// The motor gets about 40 ms at a time, or one cycle at a time during a fade. Chunks are always whole
+    /// cycles, so they join at zero.
     func buzz(from start: Double, ms: Double, strength level: Double) {
-        let cycle = 1000 / hz
-        let chunkCycles = max(1, (40 / cycle).rounded())
-        var remaining = max(1, (ms / cycle).rounded())
-        var at = start
-        while remaining > 0 {
+        let cycle = 1000 / style.hz
+        let total = max(1, (ms / cycle).rounded())
+        let fadeCycles = (min(style.fade, ms / 3) / cycle).rounded()
+        let steadyCycles = max(1, (40 / cycle).rounded())
+        var done = 0.0
+        while done < total {
+            let at = start + done * cycle
             wait(until: at)
             if stopRequested != 0 { return }
-            let cycles = min(chunkCycles, remaining)
-            motor.tone(hz: hz, ms: cycles * cycle, strength: level * strength)
-            remaining -= cycles
-            at += cycles * cycle
+            let edge = min(done, total - done - 1)
+            let fading = edge < fadeCycles
+            let cycles = fading ? 1 : min(steadyCycles, total - fadeCycles - done)
+            let envelope = fading ? (edge + 1) / (fadeCycles + 1) : 1
+            motor.tone(hz: style.hz, ms: cycles * cycle, strength: level * envelope * style.strength)
+            done += cycles
         }
-        wait(until: at)
+        wait(until: start + total * cycle)
+    }
+
+    func tap(hz: Double, cycles: Double, strength level: Double) {
+        let hz = style.softTaps ? min(hz, softTapMaxHz) : hz
+        motor.tone(hz: hz, ms: cycles * 1000 / hz, strength: level * style.strength)
+    }
+
+    func click(_ preset: Int32) {
+        if style.softTaps, let (hz, cycles, level) = softClicks[preset] {
+            tap(hz: hz, cycles: cycles, strength: level)
+        } else {
+            motor.click(preset)
+        }
     }
 
     func play(_ pattern: Pattern, repeats: Int? = nil) {
@@ -247,11 +288,11 @@ struct Player {
                 case .click(let preset, let at):
                     wait(until: base + at)
                     if stopRequested != 0 { return }
-                    motor.click(preset)
+                    click(preset)
                 case .tap(let hz, let cycles, let level, let at):
                     wait(until: base + at)
                     if stopRequested != 0 { return }
-                    motor.tone(hz: hz, ms: cycles * 1000 / hz, strength: level * strength)
+                    tap(hz: hz, cycles: cycles, strength: level)
                 case .buzz(let at, let ms, let level):
                     buzz(from: base + at, ms: ms, strength: level)
                 }
@@ -272,12 +313,13 @@ usage: bzzt [pattern] [options]
 \(patterns.map { "  \(padded($0.name))\($0.about)" }.joined(separator: "\n"))
 
   \(padded("demo"))every pattern in turn
-  \(padded("tune"))the same buzz from 80 to 300 Hz, to find the one you like
+  \(padded("tune"))the same buzz at several settings, to find the one you like
 
 options:
   --now            don't wait for a finger on the trackpad
-  --hz N           buzz frequency, 40 to 400 (default \(Int(defaultHz)))
-  --strength N     buzz strength, 0 to 1 (default 1; Apple's click presets ignore it)
+  --loud           stronger and noisier: full strength, no fades, Apple's click waveforms
+  --hz N           buzz frequency, 40 to 400 (default \(Int(Style.quiet.hz)), or \(Int(Style.loud.hz)) with --loud)
+  --strength N     strength, 0 to 1 (default \(Style.quiet.strength), or 1 with --loud; Apple's clicks ignore it)
   --repeat N       play the pattern N times
   -h, --help       show this help
 
@@ -286,8 +328,9 @@ With no pattern, bzzt plays "ring". Keep a finger resting on the trackpad to fee
 
 var command: String?
 var waitForFinger = true
-var hz = defaultHz
-var strength = 1.0
+var style = Style.quiet
+var hz: Double?
+var strength: Double?
 var repeats: Int?
 
 var arguments = Array(CommandLine.arguments.dropFirst())
@@ -302,6 +345,7 @@ while !arguments.isEmpty {
     switch argument {
     case "-h", "--help": print(help); exit(0)
     case "--now": waitForFinger = false
+    case "--loud": style = .loud
     case "--hz": hz = number(for: argument, in: 40...400)
     case "--strength": strength = number(for: argument, in: 0...1)
     case "--repeat": repeats = Int(number(for: argument, in: 1...100))
@@ -322,7 +366,9 @@ setvbuf(stdout, nil, _IOLBF, 0)
 for signalNumber in [SIGINT, SIGTERM, SIGHUP] { signal(signalNumber) { _ in stopRequested = 1 } }
 
 let motor = Motor()
-let player = Player(motor: motor, hz: hz, strength: strength)
+style.hz = hz ?? style.hz
+style.strength = strength ?? style.strength
+let player = Player(motor: motor, style: style)
 
 if waitForFinger {
     print("Rest a finger on the trackpad...")
@@ -343,14 +389,15 @@ case "demo":
         wait(until: nowMS() + 900)
     }
 case "tune":
-    for candidate in stride(from: 80.0, through: 300, by: 20) where stopRequested == 0 {
-        print("  \(Int(candidate)) Hz")
+    for (hz, strength) in tuneSteps where stopRequested == 0 {
+        print("  --hz \(Int(hz)) --strength \(strength)")
         var trial = player
-        trial.hz = candidate
-        trial.buzz(from: nowMS(), ms: 700, strength: 1)
-        wait(until: nowMS() + 600)
+        trial.style.hz = hz
+        trial.style.strength = strength
+        trial.buzz(from: nowMS(), ms: 1000, strength: 1)
+        wait(until: nowMS() + 800)
     }
-    if stopRequested == 0 { print("Use your favourite with --hz, or set defaultHz in bzzt.swift.") }
+    if stopRequested == 0 { print("Use your favourite's options, or set them in Style.quiet in bzzt.swift.") }
 default:
     player.play(chosen!, repeats: repeats)
 }
