@@ -20,6 +20,12 @@ enum Settings {
         return "paused until \(until.formatted(date: isToday ? .omitted : .abbreviated, time: .shortened))"
     }
 
+    /// Whether `listen` gets softer and stronger with the speaker volume. It does unless switched off in the menu.
+    static var followsVolume: Bool {
+        get { !store.bool(forKey: "ignoresVolume") }
+        set { store.set(!newValue, forKey: "ignoresVolume") }
+    }
+
     /// How strong `listen` is, or nil for the usual.
     static var strength: Double? {
         get { (store.object(forKey: "strength") as? Double).flatMap { (0...1).contains($0) ? $0 : nil } }
@@ -79,8 +85,9 @@ func control(_ command: String, _ value: String?) {
         break
     }
 
-    let strength = "strength \((Settings.strength ?? Style.quiet.strength).formatted())"
-        + (Settings.strength == nil ? " (default)" : "")
+    let set = Settings.strength ?? Style.quiet.strength, now = set * Speakers.share()
+    let strength = "strength \(set.formatted())" + (Settings.strength == nil ? " (default)" : "")
+        + (now == set ? "" : String(format: ", %.2f at this volume", now))
     guard let notice = Settings.pauseNotice else {
         print(ListenerLock.isHeld ? "listen is running, \(strength)" : "listen isn't running, \(strength)")
         return

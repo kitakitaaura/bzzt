@@ -61,19 +61,30 @@ prints the finger pressure before each click it missed, and `predictor.swift` ho
 
 ### Steer it
 
-These work from any Terminal window while `listen` runs, and `listen` remembers them the next time it starts:
+While `listen` runs, bzzt has an icon in the menu bar. Click it for a strength slider, Pause and Quit. The trackpad buzzes
+as you drag, so you feel the new strength even when nothing is playing. After Quit, a copy that starts at login stays off
+until the next login.
+
+The vibration also follows the volume of the built-in speakers, so quiet music doesn't leave the motor audible. The strength
+you set is what you get at 65% volume. Below that it gets softer, by half as many dB as the music, and much faster below
+about 19%. When muted, it doesn't vibrate at all. Above 65% it gets a little stronger. With headphones or other speakers it
+stays as you set it. "Follow Speaker Volume" in the menu turns this off, and `Feel` in `feel.swift` holds the
+numbers.
+
+The same settings work from any Terminal window. `listen` remembers them the next time it starts:
 
 ```text
 ./bzzt pause              stop listening, until you say otherwise
 ./bzzt pause 30           the same, for 30 minutes
 ./bzzt resume             listen again
-./bzzt strength 0.3       softer or stronger, 0 to 1
+./bzzt strength 0.3       softer or stronger, 0 to 1, at 65% volume
 ./bzzt strength default   back to 0.44
 ./bzzt status             whether it is running or paused, and how strong it is
 ```
 
 At 0.44 the strongest bass is already near the most the motor can do, so higher settings mostly lift the quieter parts.
-`strength` changes only `listen`. If you started that with `--strength` or `--loud`, those win.
+`strength` changes only `listen`. If you started that with `--strength` or `--loud`, those win, and the
+slider is greyed out.
 
 ### Permission and delay
 
@@ -109,8 +120,9 @@ make autostop     # stop it, and stop starting it
 It runs the copy in this folder, so run `make autostart` again if you rebuild or move it. Only one `listen` runs at a time.
 If one is already running when you log in or turn this on, the background one waits and then takes over.
 
-`listen` uses about 8 MB of memory until it first hears something, then about 35 MB, because it loads the sound recogniser.
-With bass playing, it uses about 10% of one processor core while a finger is on the trackpad, and 4% when none is.
+`listen` uses about 12 MB of memory until it first hears something, then about 35 MB, because it loads the sound recogniser.
+With bass playing, it uses about 10 to 20% of one processor core while a finger is on the trackpad, and
+less than half of that when none is.
 The patterns use about 3 MB.
 
 ## What to expect

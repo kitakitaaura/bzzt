@@ -106,6 +106,14 @@ func after(_ ms: Double, _ scene: Scene) -> Double {
 expect("thunder is still rolling after a short lift of the finger, a normal hit is over after a long one",
        after(300, Scene(action: .thunder)) > 0.2 && after(1000, Scene()) < 0.01)
 
+// The built-in speakers' curve, from the volume in percent.
+func share(_ percent: Double) -> Double { Feel.share(volume: -63.5 * (1 - (percent / 100).squareRoot())) }
+expect("the strength follows the volume partway: 0.44 at 65%, less below, a little more above",
+       abs(share(65) - 1) < 0.01 && (0.6...0.67).contains(share(19)) && (1.2...1.3).contains(share(100)))
+expect("it drops off fast at low volume, without a jump, and is nothing when muted",
+       (0.43...0.48).contains(share(12.5)) && share(6.25) < 0.32 && abs(share(18.6) - share(18.9)) < 0.02
+           && Feel.share(volume: -.infinity) == 0)
+
 func track(_ steps: [[(String, Double)]]) -> Scene {
     var tracker = SceneTracker()
     for step in steps { tracker.update(Scores(step)) }

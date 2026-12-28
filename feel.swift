@@ -34,6 +34,23 @@ enum Feel {
     static let press: Int32 = 6
     static let release: Int32 = 4
 
+    /// The speaker volume at which the strength is exactly as set, in dB. It is 65% on the built-in speakers.
+    static let usualVolume = -12.3
+    /// How much of a change in volume the buzz follows. At 1 it would get as much quieter as the music does, and be
+    /// hard to feel at low volume.
+    static let volumeFollowed = 0.5
+    /// Below this volume there is little sound to hide the motor, so the buzz follows much more closely. It is three
+    /// presses of the volume key above silence.
+    static let lowVolume = -36.0
+    static let lowVolumeFollowed = 1.7
+
+    /// What to multiply the strength by at this speaker volume, in dB. Muted, which is minus infinity, gives 0.
+    static func share(volume: Double) -> Double {
+        // The motor's force grows with the cube of the strength (see `Motor.softPulse`), so a third of the dB is enough.
+        let change = (max(volume, lowVolume) - usualVolume) * volumeFollowed + min(0, volume - lowVolume) * lowVolumeFollowed
+        return pow(10, change / 20 / 3)
+    }
+
     /// The recogniser is late and sometimes wrong, so it never starts a hit or changes how one begins. It only
     /// decides how the rest of it dies away.
     static func tail(_ scene: Scene, depth: Float) -> Tail {

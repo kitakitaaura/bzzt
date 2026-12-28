@@ -2,7 +2,7 @@ PREFIX ?= $(HOME)/.local
 LABEL = io.github.kitakitaaura.bzzt
 DOMAIN = gui/$(shell id -u)
 AGENT = $(HOME)/Library/LaunchAgents/$(LABEL).plist
-SOURCES = main.swift detector.swift feel.swift recogniser.swift predictor.swift control.swift listen.swift
+SOURCES = main.swift detector.swift feel.swift recogniser.swift predictor.swift control.swift menubar.swift volume.swift listen.swift
 # A certificate of yours called "bzzt", if there is one, keeps macOS's permission across rebuilds. See README.md.
 SIGNER = $(shell security find-identity -p codesigning | grep -q '"bzzt"' && echo bzzt || echo -)
 TESTED = detector.swift feel.swift recogniser.swift predictor.swift

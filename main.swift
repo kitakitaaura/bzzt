@@ -414,7 +414,7 @@ usage: bzzt [pattern] [options]
   \(padded("listen"))vibrate along with whatever the Mac is playing, until Ctrl-C:
              bass and sudden sounds swell in, then fade
 
-while listen runs, from any window:
+while listen runs, from its menu bar icon or any window:
   \(padded("pause"))stop listening; "pause 30" does it for 30 minutes
   \(padded("resume"))listen again
   \(padded("strength"))show how strong it is; "strength 0.3" changes it, and
@@ -511,7 +511,15 @@ if waitForFinger && name != "listen" {
     wait(until: nowMS() + 350)
 }
 
-requestRealTime()
+/// Closes the motor and ends the program.
+func finish() -> Never {
+    // Closing the motor straight after a tap could cut the tap short.
+    wait(until: nowMS() + 80)
+    motor.shutDown()
+    exit(stopRequested != 0 && !quitChosen ? 130 : 0)
+}
+
+if name != "listen" { requestRealTime() }
 switch name {
 case "demo":
     for pattern in patterns where stopRequested == 0 {
@@ -521,8 +529,15 @@ case "demo":
     }
 case "listen":
     if #available(macOS 14.2, *) {
-        listen(motor: motor, style: style, followsSettings: strength == nil && !isLoud, needsFinger: waitForFinger,
-               verbose: verbose)
+        let followsSettings = strength == nil && !isLoud
+        MainActor.assumeIsolated {
+            withMenuBar(fixedStrength: followsSettings ? nil : style.strength) {
+                requestRealTime()
+                listen(motor: motor, style: style, followsSettings: followsSettings, needsFinger: waitForFinger,
+                       verbose: verbose)
+                finish()
+            }
+        }
     } else {
         motor.shutDown()
         fail("listen needs macOS 14.2 or later.")
@@ -541,7 +556,4 @@ default:
     player.play(chosen!, repeats: repeats)
 }
 
-// Closing the motor straight after a tap could cut the tap short.
-wait(until: nowMS() + 80)
-motor.shutDown()
-exit(stopRequested != 0 ? 130 : 0)
+finish()

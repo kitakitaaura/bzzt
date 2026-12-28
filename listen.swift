@@ -345,7 +345,7 @@ func listen(motor: Motor, style: Style, followsSettings: Bool, needsFinger: Bool
     var pausedUntil = 0.0
     var buzzEnd = 0.0
     var delays: [Double] = []
-    var lastLook = -1e9, isPaused = false
+    var lastLook = -1e9, isPaused = false, volumeShare = 1.0
     var lastCheck = nowMS(), silentChecks = 0, toldAboutPermission = false
     if let notice = Settings.pauseNotice {
         print("Still \(notice). \"bzzt resume\" starts it sooner. Ctrl-C stops.")
@@ -354,9 +354,13 @@ func listen(motor: Motor, style: Style, followsSettings: Bool, needsFinger: Bool
     }
 
     while stopRequested == 0 {
+        let isPreview = nowMS() < previewUntil
+        if followsSettings && (isPreview || nowMS() - lastLook > 250) {
+            if nowMS() - lastLook > 250 { volumeShare = Speakers.share() }
+            style.strength = (Settings.strength ?? Style.quiet.strength) * volumeShare
+        }
         if nowMS() - lastLook > 250 {
             lastLook = nowMS()
-            if followsSettings { style.strength = Settings.strength ?? Style.quiet.strength }
             if verbose && Settings.isPaused != isPaused { print(isPaused ? "resumed" : "paused") }
             isPaused = Settings.isPaused
             clicks.recoverFromSleep()
@@ -425,11 +429,13 @@ func listen(motor: Motor, style: Style, followsSettings: Bool, needsFinger: Bool
             continue
         }
 
-        let level = swell.step(tap: news.tap, buzz: news.buzz, depth: news.depth, scene: scene)
+        let buzz = isPreview ? max(news.buzz, previewBass) : news.buzz
+        let level = swell.step(tap: news.tap, buzz: buzz, depth: news.depth, scene: scene)
         let strength = min(Player.maxSteadyStrength, level * style.strength * 1.5)
 
         buzzing = strength >= 0.01
         if !buzzing {
+            if style.strength == 0 { usleep(100_000) }  // muted, so bass is no reason to wake up
             _ = heard.wake.wait(timeout: .now() + .milliseconds(200))
             heard.forgetWakes()
             _ = clicks.next()  // the real click was felt
