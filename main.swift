@@ -19,7 +19,7 @@ struct Style {
     /// Plays soft pulses in place of Apple's click waveforms, which are meant to be heard.
     var softTaps: Bool
 
-    static let quiet = Style(hz: 120, strength: 0.5, fade: 60, softTaps: true)
+    static let quiet = Style(hz: 120, strength: 0.4, fade: 60, softTaps: true)
     static let loud = Style(hz: 170, strength: 1, fade: 0, softTaps: false)
 }
 
@@ -126,8 +126,7 @@ func requestRealTime() {
 }
 
 /// Sleeps until just before the deadline, then spins: a late chunk would leave a gap you can feel in a buzz.
-func wait(until deadline: Double) {
-    let margin = 5.0
+func wait(until deadline: Double, margin: Double = 5) {
     while stopRequested == 0 {
         let left = deadline - nowMS()
         if left <= 0 { return }
@@ -234,30 +233,41 @@ final class Motor {
 
     nonisolated(unsafe) private static var touching: sig_atomic_t = 0
 
+    /// Calls `callback` about 120 times a second while fingers are on the trackpad, on another thread.
+    func startTouchFrames(_ callback: FrameCallback) {
+        Self.function("MTRegisterContactFrameCallback", RegisterCallback.self)(device, callback)
+        let start = Self.function("MTDeviceStart", StartDevice.self)
+        // The framework prints a line about the trackpad's model when it starts.
+        silencingOutput { _ = start(device, 0); usleep(200_000) }
+    }
+
+    func stopTouchFrames(_ callback: FrameCallback) {
+        Self.function("MTUnregisterContactFrameCallback", RegisterCallback.self)(device, callback)
+        _ = Self.function("MTDeviceStop", StopDevice.self)(device)
+    }
+
+    /// The pressure of the hardest-pressing finger in a touch frame, or nil if none is on the glass.
+    static func pressure(_ contacts: UnsafeMutableRawPointer?, _ count: Int32) -> Float? {
+        guard let contacts, count > 0 else { return nil }
+        var hardest: Float?
+        for i in 0..<Int(count) {
+            // Each contact is a 96-byte record with its state at byte 20 and its pressure at byte 52. States 3 to 5
+            // are a finger on the glass; 1 and 2 are one hovering above it, and 6 and 7 are one leaving.
+            guard (3...5).contains(contacts.load(fromByteOffset: i * 96 + 20, as: Int32.self)) else { continue }
+            hardest = max(hardest ?? 0, contacts.load(fromByteOffset: i * 96 + 52, as: Float.self))
+        }
+        return hardest
+    }
+
     /// Waits until a finger is on the trackpad. Returns false on timeout or Ctrl-C.
     func waitForTouch(seconds: Double) -> Bool {
-        let register = Self.function("MTRegisterContactFrameCallback", RegisterCallback.self)
-        let unregister = Self.function("MTUnregisterContactFrameCallback", RegisterCallback.self)
-        let start = Self.function("MTDeviceStart", StartDevice.self)
-        let stop = Self.function("MTDeviceStop", StopDevice.self)
-        // Each contact is a 96-byte record with its state at byte 20. States 3 to 5 are a finger on the
-        // glass; 1 and 2 are one hovering above it, and 6 and 7 are one leaving.
         let callback: FrameCallback = { _, contacts, count, _, _ in
-            guard let contacts, count > 0 else { Motor.touching = 0; return 0 }
-            let isDown = (0..<Int(count)).contains {
-                (3...5).contains(contacts.load(fromByteOffset: $0 * 96 + 20, as: Int32.self))
-            }
-            Motor.touching = isDown ? 1 : 0
+            Motor.touching = Motor.pressure(contacts, count) == nil ? 0 : 1
             return 0
         }
         Self.touching = 0
-        register(device, callback)
-        // The framework prints a line about the trackpad's model when it starts.
-        silencingOutput { _ = start(device, 0); usleep(200_000) }
-        defer {
-            unregister(device, callback)
-            _ = stop(device)
-        }
+        startTouchFrames(callback)
+        defer { stopTouchFrames(callback) }
         let deadline = nowMS() + seconds * 1000
         while Self.touching == 0 && stopRequested == 0 && nowMS() < deadline { usleep(5000) }
         return Self.touching != 0
@@ -346,6 +356,9 @@ usage: bzzt [pattern] [options]
   \(padded("demo"))every pattern in turn
   \(padded("tune"))the same buzz at several settings, to find the one you like
 
+  \(padded("listen"))vibrate along with whatever the Mac is playing, until Ctrl-C:
+             bass and sudden sounds swell in, then fade
+
 options:
   --now            don't wait for a finger on the trackpad
   --loud           stronger and noisier: higher, no fades, Apple's click waveforms
@@ -353,6 +366,7 @@ options:
   --strength N     strength, 0 to 1 (default \(Style.quiet.strength), or 1 with --loud);
                    buzzes stop getting stronger at 0.75, and Apple's clicks ignore it
   --repeat N       play the pattern N times
+  --verbose        with listen, print each sudden sound and its delay
   -h, --help       show this help
 
 With no pattern, bzzt plays "ring". Keep a finger resting on the trackpad to feel it.
@@ -364,6 +378,7 @@ var style = Style.quiet
 var hz: Double?
 var strength: Double?
 var repeats: Int?
+var verbose = false
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 func number(for option: String, in range: ClosedRange<Double>) -> Double {
@@ -378,6 +393,7 @@ while !arguments.isEmpty {
     case "-h", "--help": print(help); exit(0)
     case "--now": waitForFinger = false
     case "--loud": style = .loud
+    case "--verbose": verbose = true
     case "--hz": hz = number(for: argument, in: 95...400)
     case "--strength": strength = number(for: argument, in: 0...1)
     case "--repeat": repeats = Int(number(for: argument, in: 1...100))
@@ -390,19 +406,21 @@ while !arguments.isEmpty {
 
 let name = command ?? "ring"
 let chosen = patterns.first { $0.name == name }
-if chosen == nil && name != "demo" && name != "tune" {
+if chosen == nil && !["demo", "tune", "listen"].contains(name) {
     fail("no pattern called \"\(name)\". See bzzt --help.", code: 64)
 }
 
 setvbuf(stdout, nil, _IOLBF, 0)
 for signalNumber in [SIGINT, SIGTERM, SIGHUP] { signal(signalNumber) { _ in stopRequested = 1 } }
 
+if name == "listen" { becomeOwnProgram() }
+
 let motor = Motor()
 style.hz = hz ?? style.hz
 style.strength = strength ?? style.strength
 let player = Player(motor: motor, style: style)
 
-if waitForFinger {
+if waitForFinger && name != "listen" {
     print("Rest a finger on the trackpad...")
     if !motor.waitForTouch(seconds: 30) {
         motor.shutDown()
@@ -421,6 +439,13 @@ case "demo":
         player.play(pattern, repeats: repeats ?? min(pattern.repeats, 2))
         wait(until: nowMS() + 900)
     }
+case "listen":
+    if #available(macOS 14.2, *) {
+        listen(motor: motor, style: style, verbose: verbose)
+    } else {
+        motor.shutDown()
+        fail("listen needs macOS 14.2 or later.")
+    }
 case "tune":
     for (hz, strength) in tuneSteps where stopRequested == 0 {
         print("  --hz \(Int(hz)) --strength \(strength)")
@@ -430,7 +455,7 @@ case "tune":
         trial.buzz(from: nowMS(), ms: 1000, strength: 1)
         wait(until: nowMS() + 800)
     }
-    if stopRequested == 0 { print("Use your favourite's options, or set them in Style.quiet in bzzt.swift.") }
+    if stopRequested == 0 { print("Use your favourite's options, or set them in Style.quiet in main.swift.") }
 default:
     player.play(chosen!, repeats: repeats)
 }
