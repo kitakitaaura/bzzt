@@ -26,11 +26,6 @@ enum Feel {
     static let glass = Tail(fade: 35, linger: 35)
     /// How much of a bang must be bass for it to rumble, 0 to 1.
     static let deepShare: Float = 0.4
-    /// While people talk, a sound must be this many times louder than everything lately to be felt. Voices reached
-    /// 0.96 in tests.
-    static let surprise: Float = 1.3
-    /// The same for a few seconds after a sure bang, so the next ones come through.
-    static let surpriseAfterBang: Float = 0.7
 
     /// How long the buzz stays silent after a click so the click stands out, in ms.
     static let clickPause = 110.0
@@ -57,39 +52,35 @@ struct Swell {
     let chunk: Double
     private(set) var level = 0.0
     private var hit = 0.0
-    /// ms since the latest hit that was felt, and how deep it was.
+    /// ms since the latest hit.
     private var age = 1e9
-    private var hitDepth: Float = 0
 
     init(chunk: Double) { self.chunk = chunk }
 
     /// How far a value moves in one step to follow its target over `ms`.
     private func share(_ ms: Double) -> Double { 1 - exp(-chunk / ms) }
 
-    /// Voices would make the trackpad flutter, so while people talk only a real jolt gets through.
-    private func allowed(_ tap: Float, _ surprise: Float, _ scene: Scene) -> Double {
-        let needed = !scene.talking ? 0 : scene.isClear ? Feel.surpriseAfterBang : Feel.surprise
-        return surprise < needed ? 0 : Double(tap)
-    }
-
     /// Remembers a hit that can't be played yet, because a click needs the motor.
-    mutating func hold(tap: Float, surprise: Float, scene: Scene) {
-        hit = max(hit, allowed(tap, surprise, scene))
+    mutating func hold(tap: Float) {
+        hit = max(hit, Double(tap))
         level = 0
         age = 0
     }
 
+    /// Lets `ms` pass unfelt, because no finger was there. A long rumble is then still going when one comes back.
+    mutating func skip(ms: Double, scene: Scene, depth: Float) {
+        age += ms
+        hit *= exp(-ms / Feel.tail(scene, depth: depth).linger)
+        level = 0
+    }
+
     /// Moves one step on. `tap` is a new sudden sound, or 0.
-    mutating func step(tap: Float, surprise: Float, buzz: Float, depth: Float, scene: Scene) -> Double {
-        let tap = allowed(tap, surprise, scene)
-        let buzz = scene.talking ? 0 : Double(buzz)
+    mutating func step(tap: Float, buzz: Float, depth: Float, scene: Scene) -> Double {
         age = tap > 0 ? 0 : age + chunk
-        // Sounds that aren't felt, such as voices, mustn't change how this hit ends.
-        if age < Detector.depthTime + chunk { hitDepth = depth }
         // Until a hit has been judged, it feels like any other.
-        let tail = age < Detector.depthTime ? Feel.usual : Feel.tail(scene, depth: hitDepth)
-        hit = max(tap, hit * (1 - share(tail.linger)))
-        let target = max(buzz * Feel.bass, hit * Feel.hit)
+        let tail = age < Detector.depthTime ? Feel.usual : Feel.tail(scene, depth: depth)
+        hit = max(Double(tap), hit * (1 - share(tail.linger)))
+        let target = max(Double(buzz) * Feel.bass, hit * Feel.hit)
         level += (target - level) * share(target > level ? Feel.rise : tail.fade)
         return level
     }

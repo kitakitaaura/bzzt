@@ -2,14 +2,16 @@ PREFIX ?= $(HOME)/.local
 LABEL = io.github.kitakitaaura.bzzt
 DOMAIN = gui/$(shell id -u)
 AGENT = $(HOME)/Library/LaunchAgents/$(LABEL).plist
-SOURCES = main.swift detector.swift feel.swift recogniser.swift predictor.swift listen.swift
+SOURCES = main.swift detector.swift feel.swift recogniser.swift predictor.swift control.swift listen.swift
+# A certificate of yours called "bzzt", if there is one, keeps macOS's permission across rebuilds. See README.md.
+SIGNER = $(shell security find-identity -p codesigning | grep -q '"bzzt"' && echo bzzt || echo -)
 TESTED = detector.swift feel.swift recogniser.swift predictor.swift
 
 # bzzt.plist goes inside the program, so macOS can show why it asks for system audio.
 bzzt: $(SOURCES) bzzt.plist
 	mkdir -p build
 	swiftc -O $(SOURCES) -o build/bzzt -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker bzzt.plist
-	codesign --force --sign - --identifier io.github.kitakitaaura.bzzt build/bzzt
+	codesign --force --sign $(SIGNER) --identifier io.github.kitakitaaura.bzzt build/bzzt
 	mv -f build/bzzt bzzt  # a rename, so a copy that is running isn't disturbed
 
 install: bzzt

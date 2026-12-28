@@ -179,20 +179,32 @@ final class Motor {
     private let createActuation = function("MTActuationCreateFromDictionary", CreateActuation.self)
     private let playActuation = function("MTActuationActuate", PlayActuation.self)
 
-    private let devices: CFArray  // keeps `device` alive
-    private let device: Device
-    private let actuator: CFTypeRef
+    private var devices: CFArray  // keeps `device` alive
+    private var device: Device
+    private var actuator: CFTypeRef
+
+    init() {
+        guard let found = Self.connect() else {
+            fail("no trackpad with a haptic motor found. It needs a Force Touch trackpad.")
+        }
+        (devices, device, actuator) = found
+    }
+
+    /// Finds the trackpad again. If it isn't back yet, keeps the old connection.
+    func reconnect() {
+        guard let found = Self.connect() else { return }
+        _ = close(actuator)
+        (devices, device, actuator) = found
+    }
 
     /// Opens the built-in trackpad's motor, or a connected Magic Trackpad's if there is no built-in one.
-    init() {
+    private static func connect() -> (CFArray, Device, CFTypeRef)? {
         let getID = Self.function("MTDeviceGetDeviceID", GetID.self)
         let isBuiltIn = Self.function("MTDeviceIsBuiltIn", IsBuiltIn.self)
         let createActuator = Self.function("MTActuatorCreateFromDeviceID", CreateActuator.self)
         let open = Self.function("MTActuatorOpen", OpenClose.self)
 
-        guard let list = Self.function("MTDeviceCreateList", CreateList.self)()?.takeRetainedValue() else {
-            fail("no trackpad found.")
-        }
+        guard let list = Self.function("MTDeviceCreateList", CreateList.self)()?.takeRetainedValue() else { return nil }
         let found = (0..<CFArrayGetCount(list))
             .compactMap { CFArrayGetValueAtIndex(list, $0).map(UnsafeMutableRawPointer.init(mutating:)) }
         for candidate in found.filter(isBuiltIn) + found.filter({ !isBuiltIn($0) }) {
@@ -200,12 +212,9 @@ final class Motor {
             guard getID(candidate, &id) == 0,
                   let actuator = createActuator(id)?.takeRetainedValue(),
                   open(actuator) == 0 else { continue }
-            devices = list
-            device = candidate
-            self.actuator = actuator
-            return
+            return (list, candidate, actuator)
         }
-        fail("no trackpad with a haptic motor found. It needs a Force Touch trackpad.")
+        return nil
     }
 
     func shutDown() { _ = close(actuator) }
@@ -405,8 +414,16 @@ usage: bzzt [pattern] [options]
   \(padded("listen"))vibrate along with whatever the Mac is playing, until Ctrl-C:
              bass and sudden sounds swell in, then fade
 
+while listen runs, from any window:
+  \(padded("pause"))stop listening; "pause 30" does it for 30 minutes
+  \(padded("resume"))listen again
+  \(padded("strength"))show how strong it is; "strength 0.3" changes it, and
+             "strength default" sets it back
+  \(padded("status"))show whether it is running or paused
+
 options:
-  --now            don't wait for a finger on the trackpad
+  --now            don't wait for a finger on the trackpad; with listen, vibrate
+                   even when no finger is there
   --loud           stronger and noisier: higher, no fades, Apple's click waveforms
   --hz N           buzz frequency, 95 to 400; quietest at 120 and 130 (default \(Int(Style.quiet.hz)), or \(Int(Style.loud.hz)) with --loud)
   --strength N     strength, 0 to 1 (default \(Style.quiet.strength), or 1 with --loud);
@@ -419,7 +436,11 @@ options:
 With no pattern, bzzt plays "ring". Keep a finger resting on the trackpad to feel it.
 """
 
+/// Commands that steer a running `listen`. See control.swift.
+let controls = ["pause", "strength", "resume", "status"]
 var command: String?
+var controlValue: String?
+var isLoud = false
 var waitForFinger = true
 var style = Style.quiet
 var hz: Double?
@@ -439,19 +460,27 @@ while !arguments.isEmpty {
     switch argument {
     case "-h", "--help": print(help); exit(0)
     case "--now": waitForFinger = false
-    case "--loud": style = .loud
+    case "--loud": (style, isLoud) = (.loud, true)
     case "--verbose": verbose = true
     case "--hz": hz = number(for: argument, in: 95...400)
     case "--strength": strength = number(for: argument, in: 0...1)
     case "--repeat": repeats = Int(number(for: argument, in: 1...100))
     default:
         if argument.hasPrefix("-") { fail("unknown option \(argument). See bzzt --help.", code: 64) }
+        if let command, controls.contains(command), controlValue == nil {
+            controlValue = argument
+            continue
+        }
         if command != nil { fail("only one pattern at a time. See bzzt --help.", code: 64) }
         command = argument
     }
 }
 
 let name = command ?? "ring"
+if controls.contains(name) {
+    control(name, controlValue)
+    exit(0)
+}
 let chosen = (patterns + [maxBuzz]).first { $0.name == name }
 if name == maxBuzz.name { style = .max }
 if chosen == nil && !["demo", "tune", "listen"].contains(name) {
@@ -463,7 +492,7 @@ for signalNumber in [SIGINT, SIGTERM, SIGHUP] { signal(signalNumber) { _ in stop
 
 if name == "listen" {
     becomeOwnProgram()
-    waitToBeOnlyListener()
+    ListenerLock.take()
 }
 
 let motor = Motor()
@@ -492,7 +521,8 @@ case "demo":
     }
 case "listen":
     if #available(macOS 14.2, *) {
-        listen(motor: motor, style: style, verbose: verbose)
+        listen(motor: motor, style: style, followsSettings: strength == nil && !isLoud, needsFinger: waitForFinger,
+               verbose: verbose)
     } else {
         motor.shutDown()
         fail("listen needs macOS 14.2 or later.")

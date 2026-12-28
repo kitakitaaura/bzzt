@@ -84,10 +84,10 @@ func expect(_ name: String, _ passes: Bool) {
 }
 
 // The swell of one hit under a scene, in 8.3 ms steps.
-func swell(_ scene: Scene, depth: Float = 0, surprise: Float = 5) -> [Double] {
+func swell(_ scene: Scene, depth: Float = 0) -> [Double] {
     var swell = Swell(chunk: 200.0 / 24)
     return (0..<120).map {
-        swell.step(tap: $0 == 0 ? 1 : 0, surprise: $0 == 0 ? surprise : 0, buzz: 0, depth: depth, scene: scene)
+        swell.step(tap: $0 == 0 ? 1 : 0, buzz: 0, depth: depth, scene: scene)
     }
 }
 let usual = swell(Scene()), sharp = swell(Scene(action: .bang)), deep = swell(Scene(action: .bang), depth: 0.8)
@@ -96,17 +96,15 @@ expect("every hit starts the same way", [sharp, deep, thunder, glass].allSatisfy
 expect("glass and sharp bangs end sooner, deep bangs and thunder later",
        glass.reduce(0, +) < sharp.reduce(0, +) && sharp.reduce(0, +) < usual.reduce(0, +)
            && usual.reduce(0, +) < deep.reduce(0, +) && deep.reduce(0, +) < thunder.reduce(0, +))
-expect("talking keeps it still", swell(Scene(talking: true), surprise: 0.96).allSatisfy { $0 == 0 })
-expect("a jolt comes through talking", swell(Scene(talking: true), surprise: 2).max()! > 0.3)
-
-var rumble = Swell(chunk: 200.0 / 24), steady = rumble
-let overTalk = Scene(action: .bang, talking: true)
-let sameEnd = (0..<120).allSatisfy { step in
-    let tap: Float = step == 0 ? 1 : 0, voice: Float = step == 24 ? 1 : 0
-    return rumble.step(tap: max(tap, voice), surprise: tap * 5 + voice * 0.5, buzz: 0, depth: step < 24 ? 0.8 : 0, scene: overTalk)
-        == steady.step(tap: tap, surprise: tap * 5, buzz: 0, depth: 0.8, scene: overTalk)
+// One hit, then `ms` with no finger there, then what is still felt when it comes back.
+func after(_ ms: Double, _ scene: Scene) -> Double {
+    var swell = Swell(chunk: 200.0 / 24)
+    for step in 0..<6 { _ = swell.step(tap: step == 0 ? 1 : 0, buzz: 0, depth: 0, scene: scene) }
+    swell.skip(ms: ms, scene: scene, depth: 0)
+    return (0..<6).map { _ in swell.step(tap: 0, buzz: 0, depth: 0, scene: scene) }.max()!
 }
-expect("a voice doesn't cut a rumble short", sameEnd)
+expect("thunder is still rolling after a short lift of the finger, a normal hit is over after a long one",
+       after(300, Scene(action: .thunder)) > 0.2 && after(1000, Scene()) < 0.01)
 
 func track(_ steps: [[(String, Double)]]) -> Scene {
     var tracker = SceneTracker()
@@ -119,9 +117,8 @@ expect("a bang is remembered, then forgotten",
            && track([[("gunshot_gunfire", 0.8)]] + Array(repeating: quiet, count: 20)).action == nil)
 expect("drums that sound a little like shots stay music",
        track([[("music", 0.9), ("gunshot_gunfire", 0.4)]]) == Scene())
-expect("one odd result doesn't mean talking", !track([[("speech", 0.9)]]).talking)
-expect("speech is talking, singing isn't", track([[("speech", 0.9)], [("speech", 0.9)]]).talking
-       && !track(Array(repeating: [("speech", 0.6), ("singing", 0.8)], count: 5)).talking)
+expect("talking changes nothing", track(Array(repeating: [("speech", 0.9), ("shout", 0.6)], count: 10)) == Scene())
+
 // A press that rises by `step` each reading, from a resting finger to a click at 124. Returns the readings of warning.
 func warning(_ step: Float, _ predictor: ClickPredictor = ClickPredictor()) -> Int {
     var predictor = predictor, pressure: Float = 30, first: Int?, reading = 0
@@ -150,7 +147,7 @@ var resting = ClickPredictor()
 expect("a resting or sliding finger isn't a click",
        ([0, 11, 22] + (0..<200).map { 30 + Float($0 % 3) * 2 }).allSatisfy { !resting.read($0, isDown: false) })
 
-let labels = Scores.bangs.union(Scores.thunders).union(Scores.glasses).union(Scores.voices).union(Scores.musics)
+let labels = Scores.bangs.union(Scores.thunders).union(Scores.glasses).union(Scores.musics)
 let known = Set(try SNClassifySoundRequest(classifierIdentifier: .version1).knownClassifications)
 expect("macOS knows every label", labels.isSubset(of: known))
 

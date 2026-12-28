@@ -1,4 +1,4 @@
-// Tells gunshots, explosions, thunder, breaking glass, talking and music apart with the sound recogniser built into
+// Tells gunshots, explosions, thunder, breaking glass and music apart with the sound recogniser built into
 // macOS. Everything stays on this Mac.
 
 import AVFoundation
@@ -9,26 +9,18 @@ struct Scene: Equatable {
     enum Action { case bang, thunder, glass }
 
     var action: Action?
-    /// The recogniser was sure of the bang, enough to feel the next ones over people talking.
-    var isClear = false
-    var talking = false
 
-    var name: String {
-        let sounds = [action.map { "\($0)" }, talking ? "talking" : nil].compactMap { $0 }
-        return sounds.isEmpty ? "nothing special" : sounds.joined(separator: " over ")
-    }
+    var name: String { action.map { "\($0)" } ?? "nothing special" }
 }
 
 /// How sure the recogniser is of each kind of sound, 0 to 1.
 struct Scores {
-    var bang = 0.0, thunder = 0.0, glass = 0.0, talking = 0.0, music = 0.0
+    var bang = 0.0, thunder = 0.0, glass = 0.0, music = 0.0
 
     /// Gunshots and explosions share a kind, because the recogniser mixes them up.
     static let bangs: Set<String> = ["gunshot_gunfire", "firecracker", "boom", "artillery_fire", "eruption", "fireworks"]
     static let thunders: Set<String> = ["thunder", "thunderstorm"]
     static let glasses: Set<String> = ["glass_breaking"]
-    static let voices: Set<String> = ["speech", "shout", "yell", "whispering", "babble", "chatter", "screaming"]
-    /// Singing and rapping count as music, so songs with vocals keep their beat.
     static let musics: Set<String> = [
         "music", "singing", "rapping", "choir_singing", "drum", "drum_kit", "bass_drum", "snare_drum", "bass_guitar",
         "electric_guitar", "acoustic_guitar", "guitar", "piano", "electric_piano", "keyboard_musical", "synthesizer",
@@ -42,7 +34,6 @@ struct Scores {
             if Self.bangs.contains(label) { bang = max(bang, confidence) }
             if Self.thunders.contains(label) { thunder = max(thunder, confidence) }
             if Self.glasses.contains(label) { glass = max(glass, confidence) }
-            if Self.voices.contains(label) { talking = max(talking, confidence) }
             if Self.musics.contains(label) { music = max(music, confidence) }
         }
     }
@@ -53,19 +44,16 @@ struct SceneTracker {
     // Edit these to retune.
     /// How sure the recogniser must be.
     static let enough = 0.3
-    /// The same while music plays, or for a bang to be felt over talking. Drums can pass for gunshots.
+    /// The same while music plays. Drums can pass for gunshots.
     static let clear = 0.5
     /// How sure it must be that music plays. Silence alone scores 0.34.
     static let musical = 0.5
-    /// How sure it must be that someone is talking.
-    static let talk = 0.5
 
     /// An answer comes about half a second after its sound, too late for a lone shot. So a bang or breaking glass
     /// is remembered for this many results (3 seconds) to shape the ones that follow. Music ends it at once.
     static let memory = 15
 
     private(set) var scene = Scene()
-    private var talkCount = 0
     private var remembered = 0
 
     mutating func update(_ scores: Scores) {
@@ -80,15 +68,6 @@ struct SceneTracker {
             scene.action = best == scores.thunder ? .thunder : .glass
         }
         if best >= needed { remembered = scene.action == .thunder ? 0 : Self.memory }
-        scene.isClear = scene.action == .bang && (scene.isClear || scores.bang >= Self.clear)
-
-        // Two results in a row must agree before talking starts or stops, so one odd result changes nothing.
-        let talking = scores.talking >= Self.talk && scores.talking > scores.music
-        talkCount = talking == scene.talking ? 0 : talkCount + 1
-        if talkCount >= 2 {
-            scene.talking = talking
-            talkCount = 0
-        }
     }
 }
 
@@ -99,8 +78,7 @@ final class Recogniser: NSObject, SNResultsObserving, @unchecked Sendable {
     static let overlap = 0.8
     /// An answer this old no longer counts, in ms.
     static let expiry = 3000.0
-    /// How much silence to listen to before stopping, in seconds. It has to be long enough to notice that people
-    /// stopped talking.
+    /// How much silence to listen to before stopping, in seconds. It has to cover the last sound's whole window.
     static let patience = 2.0
 
     private let rate: Double

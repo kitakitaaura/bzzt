@@ -36,28 +36,46 @@ make && ./bzzt notify     feel it when a build finishes (add --now to skip the w
 
 It vibrates along with whatever the Mac is playing, until Ctrl-C. Bass and sudden sounds swell in softly and
 fade out as the sound does. Both are measured against how loud things have been lately, so quiet and loud sources
-both work. `--strength` and `--hz`
-apply here too, and `--verbose` prints each sudden sound and its delay.
+both work. It only vibrates while a finger is on the trackpad, unless you add `--now`. `--strength` and `--hz` apply
+here too, and `--verbose` prints each sudden sound and its delay.
 
 It also recognises some sounds, with the sound recogniser built into macOS, and lets them die away differently:
 
 - Gunshots and explosions end short if they have little bass, and rumble on if they have a lot.
 - Thunder rumbles longest. Breaking glass ends shortest.
-- While people talk, the trackpad stays still, apart from sounds clearly louder than the voices.
-- Music feels the way it does without the recogniser.
+- Everything else, such as music and talking, feels the way it would without the recogniser.
 
 A name for a sound comes about half a second after it, or about a second for thunder. So a hit never waits for one, and a
 lone gunshot feels like any other hit. bzzt remembers a gunshot, explosion or breaking glass for 3 seconds, so the next
-ones get their own feel. When people start talking, voices can still be felt for the first second or so, because the recogniser needs a second of sound to go on.
+ones get their own feel.
 
 It makes mistakes. In tests with single recordings played alone, it named 16 of 20 gunshots, 12 of 15 breaking glasses and
-11 of 15 thunderclaps, and 12 of 20 clips labelled as explosions, though many of those held other sounds. Many gunshots are missed under talking, above all when they are no louder than the voices. It has not
-been tried on a real film or game, or on songs with vocals, where rap could pass for talking. `--verbose` prints what it hears.
+11 of 15 thunderclaps, and 12 of 20 clips labelled as explosions, though many of those held other sounds. Many gunshots
+are missed under talking, and then feel like any other hit. It has not been tried on a real film or game. `--verbose` prints
+what it hears.
 
 Clicks share the motor with the buzz, which would drown them. bzzt watches how hard your finger presses, stops the
 buzz just before a click, and lets it swell back about a tenth of a second later. If a click comes too suddenly for
 that, bzzt plays a strong click itself. Pressing hard without clicking can make the buzz dip for a moment. `--verbose`
 prints the finger pressure before each click it missed, and `predictor.swift` holds the numbers to change.
+
+### Steer it
+
+These work from any Terminal window while `listen` runs, and `listen` remembers them the next time it starts:
+
+```text
+./bzzt pause              stop listening, until you say otherwise
+./bzzt pause 30           the same, for 30 minutes
+./bzzt resume             listen again
+./bzzt strength 0.3       softer or stronger, 0 to 1
+./bzzt strength default   back to 0.44
+./bzzt status             whether it is running or paused, and how strong it is
+```
+
+At 0.44 the strongest bass is already near the most the motor can do, so higher settings mostly lift the quieter parts.
+`strength` changes only `listen`. If you started that with `--strength` or `--loud`, those win.
+
+### Permission and delay
 
 Needs macOS 14.2 or later. The first time, macOS asks whether bzzt may record system audio, and it may ask again
 after you rebuild. If you said no, allow it in System Settings > Privacy & Security > Screen & System Audio
@@ -68,6 +86,18 @@ sent at known times to the first motor command, less the 16 ms that macOS says t
 delay before subtracting comes from macOS handing over the audio. macOS holds back 1024 samples whatever the sample
 rate, so bzzt captures at 192 kHz to get through them faster. That saves about 19 ms over 44.1 kHz. The delay can be up
 to about 20 ms shorter for apps that were already playing when `listen` started.
+
+### Keep the permission after a rebuild
+
+macOS ties the permission to bzzt's signature. Without a certificate, every build gets a new one, so macOS may ask again. A
+certificate of your own fixes that. It is free and needs no Apple account:
+
+1. Open Keychain Access and choose Keychain Access > Certificate Assistant > Create a Certificate.
+2. Name it exactly `bzzt`, with Identity Type "Self Signed Root" and Certificate Type "Code Signing".
+3. Tick "Let me override defaults", so you can set the validity period to 3650 days. Leave everything else as it is.
+4. Run `make -B`, or `make -B autostart` if `listen` starts at login. If macOS asks about the key, choose Always Allow.
+
+macOS asks for the sound permission once more. After that, rebuilds keep it.
 
 ### Start at login
 
@@ -80,6 +110,7 @@ It runs the copy in this folder, so run `make autostart` again if you rebuild or
 If one is already running when you log in or turn this on, the background one waits and then takes over.
 
 `listen` uses about 8 MB of memory until it first hears something, then about 35 MB, because it loads the sound recogniser.
+With bass playing, it uses about 10% of one processor core while a finger is on the trackpad, and 4% when none is.
 The patterns use about 3 MB.
 
 ## What to expect
@@ -104,7 +135,8 @@ The patterns are approximations made by hand, not Apple's own iPhone haptics. Th
 of `main.swift`, below the quiet and loud settings, so they are easy to change.
 
 - `listen` reads the system's sound through a Core Audio tap. `detector.swift` decides what counts as bass or a sudden
-  sound, `recogniser.swift` names it, and `Feel` in `feel.swift` sets how it all feels. `make test` checks them against
+  sound, `recogniser.swift` names it, and `Feel` in `feel.swift` sets how it all feels. After the Mac
+  sleeps, `listen` connects to the trackpad again, because it may stop reporting touches. `make test` checks them against
   made-up sounds.
 
 ## Limits

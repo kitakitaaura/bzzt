@@ -16,7 +16,6 @@ final class Heard: @unchecked Sendable {
         /// sound left for the speakers.
         var tapTime = 0.0
         var tapIsNew = false
-        var surprise: Float = 0
         var depth: Float = 0
         /// How old the newest sample was when macOS delivered it, in ms.
         var lag = 0.0
@@ -36,7 +35,6 @@ final class Heard: @unchecked Sendable {
         news.depth = depth
         if let tap {
             news.tap = max(news.tap, tap.strength)
-            news.surprise = max(news.surprise, tap.surprise)
             if tap.isNew {
                 news.tapTime = endTime - Double(tap.age) * 1000 / rate
                 news.tapIsNew = true
@@ -49,13 +47,15 @@ final class Heard: @unchecked Sendable {
         if buzz > 0 || tap != nil { wake.signal() }
     }
 
+    /// Forgets the wake-ups from while nothing waited for them.
+    func forgetWakes() { while wake.wait(timeout: .now()) == .success {} }
+
     /// Takes the pending tap, if any. The buzz counts as over if the audio callback has stopped.
     func take() -> News {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         var current = news
         news.tap = 0
-        news.surprise = 0
         news.tapIsNew = false
         if nowMS() - current.updated > 50 { current.buzz = 0 }
         return current
@@ -193,29 +193,14 @@ func becomeOwnProgram() {
     posix_spawn(&pid, path, nil, &attributes, CommandLine.unsafeArgv, environ)
 }
 
-/// Two copies would fight over the motor. The one started at login waits for its turn; any other says so and stops.
-func waitToBeOnlyListener() {
-    let path = NSHomeDirectory() + "/Library/Caches/io.github.kitakitaaura.bzzt.lock"
-    // Left open on purpose: the lock lasts until this program ends, however it ends.
-    let file = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-    if file < 0 { return }
-    while flock(file, LOCK_EX | LOCK_NB) != 0 {
-        if getenv("BZZT_AT_LOGIN") == nil {
-            print("bzzt listen is already running. If it starts at login, `make autostop` turns that off.")
-            exit(0)
-        }
-        if stopRequested != 0 { exit(0) }
-        sleep(2)
-    }
-}
-
 let permissionHelp = """
 An app is using the speakers, but bzzt hears only silence. If you can hear something, allow bzzt under
 System Settings > Privacy & Security > Screen & System Audio Recording > System Audio Recording Only.
 """
 
-/// Sees clicks coming. The motor also makes the trackpad's own clicks, and a buzz drowns them, so the buzz has to
-/// stop just before one. Pressure climbs steadily for some 40 ms before a click, which gives enough warning.
+/// Watches the finger, and sees clicks coming. The motor also makes the trackpad's own clicks, and a buzz drowns them,
+/// so the buzz has to stop just before one. Pressure climbs steadily for some 40 ms before a click, which gives enough
+/// warning.
 final class ClickWatcher: @unchecked Sendable {
     enum Click { case press, release }
 
@@ -234,6 +219,12 @@ final class ClickWatcher: @unchecked Sendable {
     private var warnedAt = -1e9
     /// The latest pressure readings, oldest first.
     private var readings = [Float](repeating: 0, count: 8)
+    private var fingerIsDown = false
+    private var lastFrame = -1e9
+    private let touch = DispatchSemaphore(value: 0)
+    private var timeAsleep = ClickWatcher.timeAsleep()
+    private var restartsLeft = 0
+    private var restartedAt = 0.0
 
     private var presses: UInt32 = 0
     private var releases: UInt32 = 0
@@ -264,6 +255,10 @@ final class ClickWatcher: @unchecked Sendable {
         locked {
             for i in 1..<readings.count { readings[i - 1] = readings[i] }
             readings[readings.count - 1] = newPressure ?? 0
+            let isNew = newPressure != nil && !isTouchedNow
+            fingerIsDown = newPressure != nil
+            lastFrame = nowMS()
+            if isNew { touch.signal() }
             guard predictor.read(newPressure, isDown: isDown) else { return }
             let now = nowMS()
             if now - hushedAt > Self.hushTime { warnedAt = now }
@@ -286,7 +281,35 @@ final class ClickWatcher: @unchecked Sendable {
     /// When a coming click was last noticed.
     var lastHush: Double { locked { hushedAt } }
     /// Whether a finger is pressing at all, so a click is possible.
-    var isTouched: Bool { locked { predictor.pressure > 0 } }
+    var isPressed: Bool { locked { predictor.pressure > 0 } }
+    /// Whether a finger is on the glass, however lightly. Readings come every 8 ms while one is, so if they stop, the
+    /// finger counts as gone.
+    var isTouched: Bool { locked { isTouchedNow } }
+    private var isTouchedNow: Bool { fingerIsDown && nowMS() - lastFrame < 100 }
+
+    /// Returns as soon as a finger lands, or after `ms`.
+    func waitForTouch(ms: Int) {
+        while touch.wait(timeout: .now()) == .success {}  // earlier landings
+        if !isTouched { _ = touch.wait(timeout: .now() + .milliseconds(ms)) }
+    }
+
+    /// How long this Mac has slept since it started up, in ms.
+    private static func timeAsleep() -> Double { hostMS(mach_continuous_time()) - hostMS(mach_absolute_time()) }
+
+    /// The trackpad may stop reporting touches after the Mac sleeps, so this connects to it again. It may take a while
+    /// to wake up too, so this repeats every second until a touch arrives, for up to 15 seconds.
+    func recoverFromSleep() {
+        let asleep = Self.timeAsleep()
+        if asleep - timeAsleep > 1000 { restartsLeft = 15 }
+        timeAsleep = asleep
+        guard restartsLeft > 0, nowMS() - restartedAt > 1000 else { return }
+        if restartsLeft < 15 && locked({ lastFrame }) > restartedAt { restartsLeft = 0; return }
+        restartsLeft -= 1
+        motor.stopTouchFrames(Self.onFrame)
+        motor.reconnect()
+        motor.startTouchFrames(Self.onFrame)
+        restartedAt = nowMS()
+    }
 
     /// The click since the last call, if any, from macOS's running totals. That needs no permission, and says
     /// nothing about where or what was clicked. A press wins if both happened.
@@ -299,16 +322,17 @@ final class ClickWatcher: @unchecked Sendable {
         defer { (presses, releases) = (newPresses, newReleases) }
         let click: Click? = newPresses != presses ? .press : newReleases != releases ? .release : nil
         guard let click else { return nil }
-        return isTouched ? click : nil  // otherwise it was another mouse, or a tap that didn't press
+        return isPressed ? click : nil  // otherwise it was another mouse, or a tap that didn't press
     }
 }
 
 @available(macOS 14.2, *)
-func listen(motor: Motor, style: Style, verbose: Bool) {
+func listen(motor: Motor, style: Style, followsSettings: Bool, needsFinger: Bool, verbose: Bool) {
+    var style = style
     let heard = Heard()
     var output = SystemAudio.defaultOutput()
-    var audio = SystemAudio(into: heard, verbose: verbose)
-    defer { audio.stop() }
+    var audio: SystemAudio?  // nil while paused
+    defer { audio?.stop() }
 
     let wavelength = (Motor.stepsPerMS * 1000 / style.hz).rounded()
     let cycles = max(1, (Motor.maxSteps / wavelength).rounded(.down))
@@ -321,10 +345,36 @@ func listen(motor: Motor, style: Style, verbose: Bool) {
     var pausedUntil = 0.0
     var buzzEnd = 0.0
     var delays: [Double] = []
+    var lastLook = -1e9, isPaused = false
     var lastCheck = nowMS(), silentChecks = 0, toldAboutPermission = false
-    print("Listening to this Mac's sound. Ctrl-C stops.")
+    if let notice = Settings.pauseNotice {
+        print("Still \(notice). \"bzzt resume\" starts it sooner. Ctrl-C stops.")
+    } else {
+        print("Listening to this Mac's sound. Ctrl-C stops.")
+    }
 
     while stopRequested == 0 {
+        if nowMS() - lastLook > 250 {
+            lastLook = nowMS()
+            if followsSettings { style.strength = Settings.strength ?? Style.quiet.strength }
+            if verbose && Settings.isPaused != isPaused { print(isPaused ? "resumed" : "paused") }
+            isPaused = Settings.isPaused
+            clicks.recoverFromSleep()
+        }
+        if isPaused {
+            audio?.stop()
+            audio = nil
+            usleep(250_000)
+            continue
+        }
+        if audio == nil {
+            output = SystemAudio.defaultOutput()
+            audio = SystemAudio(into: heard, verbose: verbose)
+            (swell, buzzing) = (Swell(chunk: chunk), false)
+            (lastCheck, silentChecks, next) = (nowMS(), 0, nowMS())
+        }
+        let scene = audio?.scene ?? Scene()
+
         let news = heard.take()
         if nowMS() - lastCheck > 1000 {
             lastCheck = nowMS()
@@ -338,9 +388,22 @@ func listen(motor: Motor, style: Style, verbose: Bool) {
             // Start again for new headphones or speakers, and to notice when permission is given.
             if current != output || (silentChecks > 0 && silentChecks % 4 == 0) {
                 output = current
-                audio.stop()
+                audio?.stop()
                 audio = SystemAudio(into: heard, verbose: verbose)
             }
+        }
+
+        // With no finger there, nobody would feel it.
+        if needsFinger && !clicks.isTouched {
+            let start = nowMS()
+            buzzing = false
+            clicks.waitForTouch(ms: 200)
+            next = nowMS()
+            swell.skip(ms: next - start, scene: scene, depth: news.depth)
+            heard.forgetWakes()
+            _ = heard.take()  // a hit from before the finger came would be late
+            _ = clicks.next()
+            continue
         }
 
         if let click = clicks.next(), buzzing || nowMS() < pausedUntil {
@@ -356,27 +419,26 @@ func listen(motor: Motor, style: Style, verbose: Bool) {
         }
         pausedUntil = max(pausedUntil, clicks.lastHush + ClickWatcher.hushTime)
         if nowMS() < pausedUntil {
-            swell.hold(tap: news.tap, surprise: news.surprise, scene: audio.scene)
+            swell.hold(tap: news.tap)
             usleep(1000)
             next = nowMS()
             continue
         }
 
-        let level = swell.step(tap: news.tap, surprise: news.surprise, buzz: news.buzz, depth: news.depth,
-                               scene: audio.scene)
+        let level = swell.step(tap: news.tap, buzz: news.buzz, depth: news.depth, scene: scene)
         let strength = min(Player.maxSteadyStrength, level * style.strength * 1.5)
 
         buzzing = strength >= 0.01
         if !buzzing {
             _ = heard.wake.wait(timeout: .now() + .milliseconds(200))
-            while heard.wake.wait(timeout: .now()) == .success {}  // forget wake-ups from while it was awake
+            heard.forgetWakes()
             _ = clicks.next()  // the real click was felt
             next = nowMS()
             continue
         }
         // Keep an eye out for clicks between chunks, but only while a finger could be making one.
         let hush = clicks.lastHush
-        while clicks.isTouched && nowMS() < next - 1.5 && clicks.lastHush == hush { usleep(1000) }
+        while clicks.isPressed && nowMS() < next - 1.5 && clicks.lastHush == hush { usleep(1000) }
         if clicks.lastHush != hush { continue }
         wait(until: next, margin: 0.4)
         next = max(next, nowMS() - 1) + chunk
