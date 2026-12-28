@@ -19,7 +19,7 @@ struct Style {
     /// Plays soft pulses in place of Apple's click waveforms, which are meant to be heard.
     var softTaps: Bool
 
-    static let quiet = Style(hz: 80, strength: 0.5, fade: 60, softTaps: true)
+    static let quiet = Style(hz: 65, strength: 0.5, fade: 60, softTaps: true)
     static let loud = Style(hz: 170, strength: 1, fade: 0, softTaps: false)
 }
 
